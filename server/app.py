@@ -448,6 +448,23 @@ def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_stor
                 or not matches(request.headers.get("X-Host-Token"), token)):
             raise web.HTTPForbidden()
 
+    if primary_capture is not None and platform.system() == "Windows":
+        from native.virtual_display import open_setup
+        display_setup = asyncio.Lock()
+
+        async def configure_display(request):
+            require_local_host(request)
+            if display_setup.locked():
+                raise web.HTTPConflict(text="虛擬顯示器工具正在下載。")
+            async with display_setup:
+                try:
+                    await asyncio.to_thread(open_setup)
+                except (ValueError, OSError) as exc:
+                    return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"opened": True})
+
+        app.router.add_post("/api/virtual-display/setup", configure_display)
+
     if primary_capture is not None and platform.system() == "Darwin":
         from native.macos import running_app
         relaunching = False

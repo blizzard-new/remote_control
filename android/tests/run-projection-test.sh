@@ -12,6 +12,8 @@ if [[ -n ${1:-} ]]; then args=(-e class "$1"); fi
 adb shell am instrument -w "${args[@]}" org.remotecontrol.share.test/androidx.test.runner.AndroidJUnitRunner | tee "$result"
 # adb can return success even when an instrumentation assertion fails.
 if ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$result"; then
+    adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true
+    adb shell dumpsys input_method | grep -E "mCurFocusedWindow|mInputShown|mShowRequested" | head -20 || true
     adb logcat -d -s RemoteScreenTLS:W AndroidRuntime:E
     exit 1
 fi

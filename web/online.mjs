@@ -26,7 +26,9 @@ const token =
 if (suppliedToken) {
   sessionStorage.setItem("rc-host-token", suppliedToken);
   sessionStorage.setItem("rc-managed-host", params.get("managed") || "");
+  sessionStorage.setItem("rc-virtual-host-active", params.get("viewerOnly") || "");
 }
+const virtualHostActive = token && sessionStorage.getItem("rc-virtual-host-active") === "1";
 const managedHost = token && sessionStorage.getItem("rc-managed-host") === "1";
 if (location.hash) history.replaceState(null, "", location.pathname);
 $("hostbox").hidden = !token;
@@ -68,6 +70,8 @@ const identityReady = (async () => {
       $("name").value = info.name;
     defaultName = info.name;
     platform = info.platform;
+    $("windows-display").hidden = platform !== "Windows";
+    $("ubuntu-display").hidden = platform !== "Linux";
     renderDevices();
     if (page === "settings" && platform === "Darwin") macPermissions("check");
   } catch {
@@ -177,7 +181,7 @@ function renderDevices() {
   $("device-subtitle").textContent = selected
     ? grantName(selected) + " · " + new URL(selected.address).hostname
     : platforms.get(platform) + " · 本機裝置";
-  $("hostbox").hidden = !!selected || !token || viewerSession;
+  $("hostbox").hidden = !!selected || !token || viewerSession || virtualHostActive;
   $("phone-share").hidden = !window.PhoneDevices || !!selected;
   $("action-connect").querySelector("span").textContent =
     selected?.platform === "Android" ? "操作手機"
@@ -186,7 +190,26 @@ function renderDevices() {
     selected?.platform === "Android" ? "觀看手機畫面"
       : !selected && platform === "Linux" ? "觀看其他裝置" : "觀看模式";
   $("forget").hidden = !selected;
+  hostChoices();
 }
+function hostChoices() {
+  const menu = $("switch-host");
+  const s = viewerSession;
+  const others = contacts.filter((pair) => !legacyPair(pair) &&
+    !(s?.pair?.listen === pair.listen && s.address === pair.address));
+  menu.hidden = !s?.wasApproved || !others.length;
+  if (menu.hidden) return;
+  menu.replaceChildren(new Option("切換主機", ""), ...others.map((pair, i) =>
+    new Option(displayName(pair) + " · " + (platforms.get(pair.platform) || "電腦"), String(i))));
+  menu.onchange = () => {
+    const next = others[menu.selectedIndex - 1];
+    if (!next || !current(s)) return;
+    selected = next;
+    closeSession(s, "");
+    joinDevice(next, s.viewOnly);
+  };
+}
+
 async function refreshDevices(action, item) {
   const requestId = ++listRequest;
   let loaded;
@@ -240,6 +263,24 @@ $("action-view").onclick = () =>
     ? joinDevice(selected, true)
     : ((requestViewOnly = true), go("connect"));
 $("action-settings").onclick = () => go("settings");
+
+$("install-display").onclick = async () => {
+  if (platform !== "Windows" || !token) return;
+  const button = $("install-display"), status = $("display-setup-status");
+  button.disabled = true;
+  status.textContent = "正在下載並核對驅動程式工具…";
+  try {
+    const response = await fetch("/api/virtual-display/setup", {
+      method: "POST", headers: {"X-Host-Token": token},
+    });
+    if (!response.ok) throw Error("無法開啟工具，請檢查網路後再試。");
+    status.textContent = "請在 VDD Control 選 Install，完成 Windows 的管理員確認。";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 
 let readingMacPermissions = false;
 async function macPermissions(action) {
@@ -303,7 +344,12 @@ $("forget").onclick = async () => {
     return;
   try {
     await refreshDevices("forget", pair);
-    hostSession?.relay?.forget(pair.listen);
+    if (hostSession) {
+      const s = hostSession;
+      await Promise.all([...s.peers.values()].filter(p => p.pair?.listen === pair.listen)
+        .map(p => endHostPeer(s, p)));
+      s.relay?.forget(pair.listen);
+    }
   } catch (err) {
     say(err.message);
   }
@@ -425,8 +471,9 @@ function begin(host) {
   placeHostRequests();
   $("pair-again").hidden = true;
   s.deadline = setTimeout(
-    () =>
-      closeSession(s, "配對服務未回應。請確認兩台裝置的服務網址，然後重試。"),
+    () => {
+      if (!recoverViewer(s)) closeSession(s, "配對服務未回應。請確認兩台裝置的服務網址，然後重試。");
+    },
     100000,
   );
   return s;
@@ -513,6 +560,29 @@ if (window.PhoneDevices) {
     if (!document.hidden) syncPhone();
   }, 1000);
 }
+function recoverViewer(s) {
+  if (!current(s) || s.host || !s.resumeNetwork) return false;
+  const pair = contacts.find(c => c.listen === s.pair?.listen && c.address === s.address);
+  if (!pair) return false;
+  const attempts = (s.networkAttempts || 0) + 1;
+  const delay = Math.min(30000, 1000 * 2 ** Math.min(5, attempts - 1));
+  const mode = s.resumeViewOnly ?? s.viewOnly;
+  closeSession(s, "");
+  const next = begin(false);
+  next.resumeNetwork = true;
+  next.viewOnly = mode;
+  next.pair = { ...pair, saved: true };
+  next.address = pair.address;
+  next.invite = pair.dial;
+  next.networkAttempts = attempts;
+  $("joining-title").textContent = "重新連接「" + displayName(pair) + "」";
+  viewerNote(next, "連線已中斷，將在 " + Math.ceil(delay / 1000) + " 秒後重試。可按取消回到裝置列表。");
+  next.retryTimer = setTimeout(() => {
+    if (current(next)) connectRelay(next).catch(() => recoverViewer(next));
+  }, delay);
+  return true;
+}
+
 function peerLeft(s, id) {
   const p = s.peers.get(id);
   if (!p) return;
@@ -534,7 +604,7 @@ function peerLeft(s, id) {
   clearTimeout(p.timeout);
   p.row?.remove();
   placeHostRequests();
-  if (current(s) && !s.host) closeSession(s, "分享已結束。");
+  if (current(s) && !s.host && !recoverViewer(s)) closeSession(s, "分享已結束。");
 }
 async function connectRelay(s) {
   const address =
@@ -595,6 +665,7 @@ async function connectRelay(s) {
     },
     unavailable() {
       if (!current(s) || s.relay !== transport) return;
+      if (recoverViewer(s)) return;
       if (s.pair?.saved) {
         const delays = [1500, 3000, 6000, 10000];
         const attempt = s.attempt || 0;
@@ -633,7 +704,7 @@ async function connectRelay(s) {
         closeSession(s, "找不到這次分享，請使用對方目前顯示的四碼重新連線。");
     },
     closed() {
-      if (s.relay === transport)
+      if (s.relay === transport && !recoverViewer(s))
         closeSession(s, "與配對服務的網路連線已結束。請確認網路後再試。");
     },
     async packet(id, type, data) {
@@ -714,6 +785,10 @@ async function connectRelay(s) {
       ) {
         keyboard(m.editable === true);
         return;
+      }
+      if (!s.host && m.t === "session-ended") {
+        s.resumeNetwork = false;
+        return closeSession(s, "對方已結束這次連線。");
       }
       if (!s.host && m.t === "capture-error") {
         const linuxGuide = linuxCaptureGuide(m.reason);
@@ -857,6 +932,11 @@ async function connectRelay(s) {
         p.screen = m.screen || null;
         viewerScreens(s, p, m.screens);
         s.wasApproved = true;
+        s.resumeNetwork = m.canReconnect === true && m.remembered === true &&
+          contacts.some(c => c.listen === s.pair?.listen && c.address === s.address);
+        s.resumeViewOnly = m.control !== true || s.viewOnly;
+        s.networkAttempts = 0;
+        hostChoices();
         p.control = m.control === true && !s.viewOnly;
         if (p.control && m.windowsScreenshots === true) {
           $("screenshot-menu").hidden = false;
@@ -1106,6 +1186,7 @@ function request(s, p, name) {
         control: p.control,
         keyboard: !!s.cap?.keyboard,
         paste: !!s.cap?.paste,
+        canReconnect: true,
         windowsScreenshots: s.windowsScreenshots,
         remembered,
         qualityControls: true,
@@ -1242,8 +1323,8 @@ function renderRequest(s, p) {
       p.sentReason = reason;
     }
     if (!p.trustedControl) button("允許觀看", () => approve(false));
-    button(p.trustedControl ? "取消等候" : "拒絕", () => s.relay.drop(p.id));
-  } else button("中斷連線", () => s.relay.drop(p.id));
+    button(p.trustedControl ? "取消等候" : "拒絕", () => endHostPeer(s, p));
+  } else button("中斷連線", () => endHostPeer(s, p));
   $("devices").append(row);
   placeHostRequests();
 }
@@ -1735,6 +1816,11 @@ function startCapture(s) {
     }
   };
 }
+async function endHostPeer(s, p) {
+  p.ending = true;
+  await s.relay.json(p.id, { t: "session-ended" });
+  if (current(s)) s.relay.drop(p.id);
+}
 async function endCaptureViewer(s, peer, reason) {
   peer.ending = true;
   await s.relay.json(peer.id, { t: "capture-error", platform, reason });
@@ -1750,7 +1836,7 @@ async function captureFailed(s, reason, kind = "unavailable") {
 }
 function standby() {
   clearTimeout(hostRetry);
-  if (!token || hostSession) return;
+  if (!token || hostSession || virtualHostActive) return;
   const s = begin(true);
   s.local = localSocket();
   s.local.binaryType = "arraybuffer";
@@ -1948,11 +2034,13 @@ $("skip-share").onclick = () => {
 $("cancel").onclick = $("leave").onclick = () => {
   if (viewerSession) closeSession(viewerSession, "連線已結束。");
 };
-$("stop").onclick = () => {
+$("stop").onclick = async () => {
   clearTimeout(hostRetry);
   if (hostSession) {
     hostSession.stopped = true;
-    closeSession(hostSession, "已停止接受連線。");
+    const s = hostSession;
+    await Promise.all([...s.peers.values()].map(p => endHostPeer(s, p)));
+    closeSession(s, "已停止接受連線。");
   }
 };
 window.addEventListener("pagehide", () => {

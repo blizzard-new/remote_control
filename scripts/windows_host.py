@@ -1,10 +1,13 @@
 """Interactive desktop launcher. The same entry point runs from source or a frozen EXE."""
 import argparse
+import asyncio
 import errno
 import ipaddress
 import os
 from pathlib import Path
+import signal
 import socket
+import subprocess
 import ssl
 import sys
 import webbrowser
@@ -61,6 +64,9 @@ def prepare_windows_trust(ca_path):
 
 def open_host(url):
     try:
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if sys.platform.startswith("linux") and runtime and (Path(runtime) / "uniway-remote-headless").is_dir():
+            url += "&viewerOnly=1"
         if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
             from native.linux import open_desktop_file
             open_desktop_file(url)
@@ -70,6 +76,20 @@ def open_host(url):
     except (OSError, webbrowser.Error):
         pass
     print("請在這台電腦的 Chrome 或 Edge 貼上上方的主機連結。", flush=True)
+
+
+def open_virtual_host(url):
+    from native.linux import desktop_env
+    dashboard = subprocess.Popen(["/usr/bin/python3", "-I", "/usr/lib/uniway-remote/virtual-dashboard.py"],
+                                 stdin=subprocess.PIPE, text=True, env=desktop_env())
+    dashboard.stdin.write(url + "&managed=1\n")
+    dashboard.stdin.close()
+
+    async def supervise():
+        await asyncio.to_thread(dashboard.wait)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    asyncio.get_running_loop().create_task(supervise())
 
 
 def start_online(port, *, on_ready, handle_signals=True):
@@ -103,7 +123,13 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="僅在主控台顯示連結與公開憑證位置")
     parser.add_argument("--background", action="store_true", help="Windows 登入時在通知區域啟動")
     parser.add_argument("--exit", action="store_true", help="結束目前的 Windows 遠端待命")
+    parser.add_argument("--virtual-session", action="store_true", help="在 Ubuntu 的專用虛擬桌面待命")
     args = parser.parse_args()
+    if args.virtual_session:
+        if not sys.platform.startswith("linux") or os.geteuid() == 0:
+            parser.error("--virtual-session 需要一般使用者的 Linux X11 工作階段。")
+        start_online(args.port, on_ready=open_virtual_host, handle_signals=False)
+        return 0
     if not args.lan and args.address is None:
         if sys.platform == "win32" and not args.no_browser:
             from native.windows_app import run, show_message
