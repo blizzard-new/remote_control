@@ -24,6 +24,8 @@ public class DesktopViewerActivity extends Activity {
     private LinearLayout page;
     private TrackpadWebView viewer;
     private boolean immersive;
+    private boolean waitingForKeyboardFocus;
+    private int keyboardRequest;
     private AppUpdates updates;
     private void updateState() {
         if (updates == null || viewer == null) return;
@@ -33,6 +35,7 @@ public class DesktopViewerActivity extends Activity {
 
     private void fullScreen(boolean active) {
         immersive = active;
+        if (!active) waitingForKeyboardFocus = false;
         insets.setImmersive(active);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             android.view.WindowInsetsController bars = getWindow().getInsetsController();
@@ -51,7 +54,26 @@ public class DesktopViewerActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus && immersive) fullScreen(true);
+        if (focus && immersive) {
+            fullScreen(true);
+            if (waitingForKeyboardFocus && viewer != null) showViewerKeyboard(viewer);
+        }
+    }
+
+    private void showViewerKeyboard(TrackpadWebView view) {
+        final int request = ++keyboardRequest;
+        waitingForKeyboardFocus = true;
+        view.requestFocus();
+        // System UI can take window focus while entering immersive mode.
+        view.postDelayed(() -> {
+            if (request != keyboardRequest || viewer != view || !immersive || !view.hasWindowFocus()) return;
+            waitingForKeyboardFocus = false;
+            getSystemService(InputMethodManager.class).showSoftInput(view, 0);
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController controller = view.getWindowInsetsController();
+                if (controller != null) controller.show(WindowInsets.Type.ime());
+            }
+        }, 80);
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -123,26 +145,15 @@ public class DesktopViewerActivity extends Activity {
             },"PhoneUpdates");
             view.addJavascriptInterface(new PhoneDevices(this), "PhoneDevices");
             view.addJavascriptInterface(new Object() {
-                private int keyboardRequest;
                 @JavascriptInterface public void keyboard(boolean show) {
                     runOnUiThread(() -> {
-                        int request = ++keyboardRequest;
                         if (viewer != view) return;
-                        InputMethodManager ime = getSystemService(InputMethodManager.class);
-                        if (!show) {
-                            ime.hideSoftInputFromWindow(view.getWindowToken(), 0);
-                            return;
+                        if (show) showViewerKeyboard(view);
+                        else {
+                            ++keyboardRequest;
+                            waitingForKeyboardFocus = false;
+                            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(), 0);
                         }
-                        view.requestFocus();
-                        // Let WebView publish the newly focused HTML editor's InputConnection.
-                        view.postDelayed(() -> {
-                            if (request != keyboardRequest || viewer != view || !immersive || !view.hasWindowFocus()) return;
-                            ime.showSoftInput(view, 0);
-                            if (Build.VERSION.SDK_INT >= 30) {
-                                WindowInsetsController controller = view.getWindowInsetsController();
-                                if (controller != null) controller.show(WindowInsets.Type.ime());
-                            }
-                        }, 80);
                     });
                 }
                 @JavascriptInterface public void pasteFromClipboard(int request) {

@@ -23,6 +23,21 @@ Windows、Mac、Linux 和 Android 可以互相連線。手機可用觸控、滑�
 
 若出現作業系統或瀏覽器的安裝提示，可先核對 Releases 裡的 SHA-256。Mac App 採 ad hoc 簽署，首次開啟可能需要在「系統設定 → 隱私權與安全性」允許；Windows 尚未採用商業程式碼簽章。從舊的 debug APK 改裝發行版，如 Android 回報簽章不同，先解除安裝舊的測試版。
 
+## 實驗室雙主機
+
+在 Windows 和 Ubuntu 各完成一次配對，分別授予手機操作權限。裝置列表會保留兩台主機，連線時可在右側「切換主機」直接換到另一台。與新版電腦的已配對連線意外中斷時，控制端會重新連接同一台主機，並沿用原先的觀看或操作模式。按取消即可停止重試。
+
+**Windows 10／11 x64**　保留 HDMI 連線，在 Uniway Remote → 進階設定 → Windows 虛擬顯示器下載工具。App 核對發行檔的 SHA-256 後會開啟 VDD Control，請按 Install 完成管理員授權。在 Windows 顯示器設定選「延伸這些顯示器」，用手機切到新增的螢幕，確認能看到桌面並操作後再拔掉 HDMI。可從 VDD Control 移除驅動程式。Windows 版在使用者登入後自動從通知區域待命。重新開機停在首次登入畫面時，Uniway Remote 仍需等候使用者登入。
+
+**Ubuntu amd64**　虛擬模式會建立獨立的 1920 × 1080 X11/Xfce 桌面，和實體螢幕可以顯示不同的視窗。檔案與已授權的配對沿用同一個 Linux 使用者。先在一般桌面完成配對、確認手機可操作，再在一般主機按「停止接受連線」並關閉其分頁。用完成配對的帳號執行：
+
+```sh
+sudo apt install xvfb xauth dbus-x11 xfce4 xfce4-terminal gir1.2-webkit2-4.1
+uniway-remote-headless enable
+```
+
+啟用時會登錄 systemd 使用者服務並開啟 linger，開機後即使尚未登入實體桌面也會啟動。磁碟若需要開機解鎖，須先讓作業系統完成開機。重新從手機選取原本配對的 Ubuntu 主機即可進入虛擬桌面。`uniway-remote-headless status` 可查看狀態，`uniway-remote-headless disable` 可停止及取消此服務的開機啟動。若須換用自訂配對服務，請在 systemd 使用者服務設定 `REMOTE_RELAY_URL` 為原本配對的 HTTPS 網址。
+
 ## 選擇連線方向
 
 | 你想做的事 | 在被分享的裝置上 | 在觀看裝置上 |

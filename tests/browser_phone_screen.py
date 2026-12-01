@@ -91,6 +91,48 @@ async def visible_phone(page):
 
 
 class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_paired_hosts_and_reconnect_only_the_active_one(self):
+        async with AsyncExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            relay = await stack.enter_async_context(TestServer(relay_app()))
+            address = str(relay.make_url("/")).rstrip("/")
+            browser = await launch_browser(stack)
+            hosts = []
+            for name, platform, width in (("Lab Windows", "Windows", 320), ("Lab Ubuntu", "Linux", 384)):
+                a, b = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+                update(root / name, "save", dict(listen=a, dial=b, name="Phone", address=address, grant="control"))
+                update(root / "phone", "save", dict(listen=b, dial=a, name=name, platform=platform, address=address, grant=""))
+                screen = Screen(jpeg(Image.new("RGB", (width, 160), "green")))
+                server = await stack.enter_async_context(TestServer(create_app("host", RecordingDesktop(),
+                    device_store=root / name, primary_capture=screen)))
+                hosts.append(await open_device(browser, server, address, name, platform, "host"))
+            local = await stack.enter_async_context(TestServer(create_app("local", RecordingDesktop(),
+                device_store=root / "phone", primary_capture=Screen(b""))))
+            viewer = await browser.new_page()
+            await viewer.add_init_script("""class InstrumentedSocket extends WebSocket {
+                send(data) {
+                    if (typeof data === 'string' && JSON.parse(data).role === 'viewer') window.viewerSocket = this;
+                    return super.send(data);
+                }
+            }
+            window.WebSocket = InstrumentedSocket; window.RTCPeerConnection = undefined;""")
+            await viewer.goto(str(local.make_url("/online.html")) + "#host=local")
+            await viewer.locator("#remembered button").filter(has_text="Lab Windows").click()
+            await viewer.locator("#action-connect").click()
+            await viewer.wait_for_function("() => document.querySelector('#picture').width === 320")
+            await viewer.locator("#switch-host").select_option(label="Lab Ubuntu · Linux")
+            await viewer.wait_for_function("() => document.querySelector('#picture').width === 384")
+            await expect(hosts[0].locator("#connected-count")).to_have_text("0")
+            await expect(hosts[1].locator("#connected-count")).to_have_text("1")
+            await viewer.evaluate("window.viewerSocket.close()")
+            await expect(viewer.locator("#joining-title")).to_contain_text("重新連接「Lab Ubuntu」")
+            await expect(viewer.locator("#stage")).to_be_visible(timeout=15000)
+            await expect(viewer.locator("#first-picture")).to_be_hidden()
+            await expect(hosts[1].locator("#connected-count")).to_have_text("1")
+            await hosts[1].get_by_role("button", name="中斷連線").click()
+            await expect(viewer.locator("#stage")).to_be_hidden()
+            await expect(viewer.locator("#joining")).to_be_hidden()
+
     async def test_linux_without_x11_reports_blocked_sharing_before_approval(self):
         class WaylandScreen(Screen):
             capture_blocked = "wayland"

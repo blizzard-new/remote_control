@@ -803,3 +803,15 @@ i[data-i="sliders"] {
   border-radius: 5px;
   font-size: 13px;
 }
+
+#switch-host {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px;
+  border-radius: 7px;
+  background: #1e2e40;
+  color: white;
+  font-size: 13px;
+}
+
+#ubuntu-display pre { white-space: pre-wrap; overflow-wrap: anywhere; }

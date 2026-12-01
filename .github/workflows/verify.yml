@@ -91,6 +91,8 @@ jobs:
           bash packaging/linux/build-deb.sh
           sudo apt-get install -y ./dist/RemoteControl-Linux-amd64.deb
           python packaging/smoke_windows.py /usr/bin/uniway-remote
+          sudo apt-get install -y --no-install-recommends xauth dbus-x11 xfce4-session xfwm4 xfce4-panel xfdesktop4 gir1.2-webkit2-4.1
+          PYTHONPATH=. python packaging/smoke_linux_virtual.py
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
@@ -155,6 +157,7 @@ jobs:
             adb shell svc wifi enable
             adb shell svc data disable
             timeout 30 bash -c 'until adb shell ip -4 addr show dev wlan0 | grep -q "inet "; do sleep 1; done'
+            adb shell settings put secure immersive_mode_confirmations confirmed
             adb shell settings put secure show_ime_with_hard_keyboard 1
             adb shell wm size 800x1280
             bash android/tests/run-projection-test.sh
@@ -172,6 +175,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
+            adb shell settings put secure immersive_mode_confirmations confirmed
             adb shell settings put secure show_ime_with_hard_keyboard 1
             adb shell wm size 800x1280
             bash android/tests/run-projection-test.sh org.remotecontrol.share.DashboardTest,org.remotecontrol.share.PhoneCodeTest
