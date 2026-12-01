@@ -9,6 +9,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from native.desktop import Desktop
+from native.screen import PrimaryScreen
 from native.x11 import X11Backend
 
 
@@ -20,6 +22,22 @@ class ButtonEvent(C.Structure):
         ("subwindow", C.c_ulong), ("time", C.c_ulong), ("x", C.c_int), ("y", C.c_int),
         ("x_root", C.c_int), ("y_root", C.c_int), ("state", C.c_uint), ("button", C.c_uint),
     ]
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux")
+class LinuxSessionTest(unittest.TestCase):
+    def test_wayland_with_xwayland_display_cannot_share_or_control(self):
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":1"}, clear=True):
+            desktop = Desktop()
+            capture = PrimaryScreen(desktop)
+            self.assertFalse(desktop.capabilities["control"])
+            self.assertEqual(capture.capture_blocked, "wayland")
+            with self.assertRaisesRegex(RuntimeError, "Wayland"):
+                capture._snapshot(1920, True)
+
+    def test_missing_graphical_session_has_its_own_status(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(PrimaryScreen(Desktop()).capture_blocked, "no-x11-display")
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("Xvfb") and shutil.which("xkbcomp"),
