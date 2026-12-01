@@ -4,7 +4,8 @@ import ctypes as C
 import os
 import re
 import subprocess
-from .linux import require_x11_display, X11SessionError
+from pathlib import Path
+from .linux import desktop_env, require_x11_display, X11SessionError
 from .monitors import Monitor
 
 
@@ -159,11 +160,33 @@ class X11Backend:
         else:
             held.remove(code)
 
+    def editable_focus(self):
+        helper = Path(__file__).with_name("linux_focus.py")
+        try:
+            result = subprocess.run(["/usr/bin/python3", "-I", str(helper)], env=desktop_env(),
+                                    timeout=1, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def _text_command(self, command, text):
+        try:
+            subprocess.run(command, input=text.encode(), env=desktop_env(), check=True,
+                           timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Linux 無法輸入文字，請確認已安裝 xclip 和 xdotool。") from exc
+
+    def copy_text(self, text):
+        self._text_command(["xclip", "-selection", "clipboard", "-in", "-target", "UTF8_STRING"], text)
+
     def apply(self, event, monitor=None):
         # Desktop.apply validates the event and refreshes geometry before dispatch.
         kind = event["kind"]
         if kind == "release":
             self.release_all()
+            return
+        if kind == "text":
+            self._text_command(["xdotool", "type", "--clearmodifiers", "--delay", "0", "--file", "-"], event["text"])
             return
         if "x" in event:
             width, height = self.size

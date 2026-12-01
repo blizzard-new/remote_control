@@ -214,8 +214,9 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
             async def stop(self): pass
 
         screen = Display()
-        desktop.capabilities = {**desktop.capabilities, "keyboard": True}
-        desktop.editable_focus = lambda: True
+        desktop.capabilities = {**desktop.capabilities, "keyboard": True, "paste": True}
+        probes = iter([False, True])
+        desktop.editable_focus = lambda: next(probes, False)
         other = RecordingDesktop()
         async with TestServer(relay_app()) as relay, TestServer(create_app(secret, desktop, device_store=host_db, primary_capture=screen)) as sharing, \
                 TestServer(create_app("viewer-only", other, device_store=viewer_db, primary_capture=Display())) as viewing, async_playwright() as pw:
@@ -273,6 +274,18 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     if received["kind"] == "text": break
                 self.assertEqual(received["text"],"你好")
                 await viewer.keyboard.press("Escape")
+                await viewer.locator("#keyboard-button").click()
+                await expect(viewer.locator("#ime")).to_be_focused()
+                await viewer.keyboard.press("Escape")
+                await viewer.context.grant_permissions(["clipboard-read", "clipboard-write"])
+                copied = "第一行\n第二行\t📋"
+                await viewer.evaluate("text => navigator.clipboard.writeText(text)", copied)
+                await viewer.locator("#paste-button").click()
+                while True:
+                    pasted = await asyncio.wait_for(desktop.events.get(), 5)
+                    if pasted["kind"] == "paste": break
+                self.assertEqual(pasted["text"], copied)
+                await expect(viewer.locator("#screenshot-status")).to_contain_text("已將文字送到電腦")
                 await viewer.locator("#video-menu summary").click()
                 await viewer.locator("#quality").select_option("1280")
                 await viewer.locator("#fps").select_option("60")

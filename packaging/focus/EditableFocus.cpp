@@ -5,6 +5,10 @@ using Microsoft::WRL::ComPtr;
 
 // Report only the focused control's editability. Never read its contents.
 extern "C" __declspec(dllexport) BOOL __stdcall IsEditableFocus() {
+    // Classic Win32 editors and some embedded widgets expose only a thread caret.
+    GUITHREADINFO gui{sizeof(GUITHREADINFO)};
+    if (GetGUIThreadInfo(0, &gui) && gui.hwndCaret && gui.hwndCaret == gui.hwndFocus)
+        return TRUE;
     HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return FALSE;
     BOOL editable = FALSE;

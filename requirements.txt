@@ -1,4 +1,5 @@
 aiohttp>=3.12.14,<4
 cryptography>=42,<51
 Pillow>=11.3,<13
+pyperclip>=1.9,<2; sys_platform == "win32"
 certifi>=2024.8.30

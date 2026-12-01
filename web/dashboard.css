@@ -578,11 +578,24 @@ summary {
   position: absolute;
   bottom: 4px;
   left: 8px;
-  width: 2px;
-  height: 2px;
-  padding: 0;
+  width: min(12rem, 55%);
+  height: 2.25rem;
+  padding: 4px 8px;
+  resize: none;
+  border-radius: 6px;
+  font-size: 16px;
+}
+#paste-dialog {
+  max-width: min(28rem, 88vw);
   border: 0;
-  opacity: 0.02;
+  border-radius: 10px;
+  padding: 16px;
+}
+#paste-dialog textarea {
+  display: block;
+  width: 100%;
+  margin-block: 10px;
+  font-size: 16px;
 }
 #joining {
   position: fixed;

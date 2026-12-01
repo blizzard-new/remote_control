@@ -2,6 +2,13 @@ package org.remotecontrol.share;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.os.Build;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.inputmethod.InputMethodManager;
+import org.json.JSONObject;
 import android.graphics.Bitmap;
 import android.net.http.SslError;
 import android.os.Bundle;
@@ -116,13 +123,41 @@ public class DesktopViewerActivity extends Activity {
             },"PhoneUpdates");
             view.addJavascriptInterface(new PhoneDevices(this), "PhoneDevices");
             view.addJavascriptInterface(new Object() {
+                private int keyboardRequest;
                 @JavascriptInterface public void keyboard(boolean show) {
-                    view.postDelayed(() -> {
-                        if (viewer != view || !immersive) return;
-                        android.view.inputmethod.InputMethodManager ime = getSystemService(android.view.inputmethod.InputMethodManager.class);
-                        if (show) ime.showSoftInput(view,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-                        else ime.hideSoftInputFromWindow(view.getWindowToken(),0);
-                    },65);
+                    runOnUiThread(() -> {
+                        int request = ++keyboardRequest;
+                        if (viewer != view) return;
+                        InputMethodManager ime = getSystemService(InputMethodManager.class);
+                        if (!show) {
+                            ime.hideSoftInputFromWindow(view.getWindowToken(), 0);
+                            return;
+                        }
+                        view.requestFocus();
+                        // Let WebView publish the newly focused HTML editor's InputConnection.
+                        view.postDelayed(() -> {
+                            if (request != keyboardRequest || viewer != view || !immersive || !view.hasWindowFocus()) return;
+                            ime.showSoftInput(view, 0);
+                            if (Build.VERSION.SDK_INT >= 30) {
+                                WindowInsetsController controller = view.getWindowInsetsController();
+                                if (controller != null) controller.show(WindowInsets.Type.ime());
+                            }
+                        }, 80);
+                    });
+                }
+                @JavascriptInterface public void pasteFromClipboard(int request) {
+                    runOnUiThread(() -> {
+                        if (viewer != view || !immersive || !view.hasWindowFocus()) return;
+                        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                        String value = "null";
+                        try {
+                            ClipData clip = clipboard.getPrimaryClip();
+                            CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+                            if (text != null && text.length() <= 16384) value = JSONObject.quote(text.toString());
+                            else if (text != null) value = "false";
+                        } catch (SecurityException denied) { /* The page offers manual paste. */ }
+                        view.evaluateJavascript("window.remoteClipboardText?.(" + request + "," + value + ")", null);
+                    });
                 }
                 @JavascriptInterface public void setActive(boolean active) {
                     runOnUiThread(() -> { if (viewer == view) fullScreen(active); });

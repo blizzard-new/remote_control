@@ -349,15 +349,16 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 await phone.locator("#open-snip").click()
                 await expect(notice).to_contain_text("請在遠端 Windows 畫面框選")
                 await asyncio.sleep(0.7)
+                await notice.evaluate("(notice) => { notice.textContent = ''; }")
                 await phone.keyboard.press("Control+Alt+Shift+S")
-                await expect(notice).to_contain_text("Uniway_screenshot.png")
-                expected = [("save", "hdmi"), ("snip", "hdmi"), ("save", "hdmi")]
+                await expect(notice).to_contain_text("請在遠端 Windows 畫面框選")
+                expected = [("save", "hdmi"), ("snip", "hdmi"), ("snip", "hdmi")]
                 if os.environ.get("REMOTE_BROWSER", "chromium") == "chromium":
                     await asyncio.sleep(0.7)
                     await notice.evaluate("(notice) => { notice.textContent = ''; }")
                     await phone.keyboard.press("PrintScreen")
-                    await expect(notice).to_contain_text("Uniway_screenshot.png")
-                    expected.append(("save", "hdmi"))
+                    await expect(notice).to_contain_text("請在遠端 Windows 畫面框選")
+                    expected.append(("snip", "hdmi"))
                 self.assertEqual(screens.screenshots, expected)
                 screens.monitors = [primary]
                 await expect(button).to_be_hidden()

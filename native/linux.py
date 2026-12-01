@@ -23,7 +23,7 @@ def require_x11_display():
     return display
 
 
-def open_desktop_file(path):
+def desktop_env():
     env = os.environ.copy()
     if getattr(sys, "frozen", False):
         original = env.pop("LD_LIBRARY_PATH_ORIG", None)
@@ -31,4 +31,8 @@ def open_desktop_file(path):
             env.pop("LD_LIBRARY_PATH", None)
         else:
             env["LD_LIBRARY_PATH"] = original
-    subprocess.Popen(["xdg-open", str(path)], env=env, start_new_session=True)
+    return env
+
+
+def open_desktop_file(path):
+    subprocess.Popen(["xdg-open", str(path)], env=desktop_env(), start_new_session=True)

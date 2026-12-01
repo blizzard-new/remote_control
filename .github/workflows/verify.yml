@@ -73,7 +73,7 @@ jobs:
       - if: runner.os == 'Windows'
         name: Verify the installed Windows version after upgrading
         shell: pwsh
-        run: ./packaging/smoke_windows_setup.ps1 dist/RemoteControl-Setup-Windows-x64.exe 0.5.11
+        run: ./packaging/smoke_windows_setup.ps1 dist/RemoteControl-Setup-Windows-x64.exe 0.5.12
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
@@ -108,7 +108,7 @@ jobs:
           python packaging/smoke_windows.py dist/RemoteControl.app/Contents/MacOS/RemoteControl
           python -c "import ctypes; lib=ctypes.CDLL('dist/RemoteControl.app/Contents/Frameworks/libRemoteControlDisplay.dylib'); assert lib.rc_capture_jpeg_for_profile and lib.rc_capture_jpeg and lib.rc_free_image and lib.rc_focused_editable"
           codesign --verify --deep --strict dist/RemoteControl.app
-          pkgbuild --component dist/RemoteControl.app --install-location /Applications --identifier org.remotecontrol.desktop --version 0.5.11 "RemoteControl-macOS-$(uname -m).pkg"
+          pkgbuild --component dist/RemoteControl.app --install-location /Applications --identifier org.remotecontrol.desktop --version 0.5.12 "RemoteControl-macOS-$(uname -m).pkg"
           ditto -c -k --keepParent dist/RemoteControl.app "RemoteControl-macOS-$(uname -m).zip"
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
@@ -155,6 +155,7 @@ jobs:
             adb shell svc wifi enable
             adb shell svc data disable
             timeout 30 bash -c 'until adb shell ip -4 addr show dev wlan0 | grep -q "inet "; do sleep 1; done'
+            adb shell settings put secure show_ime_with_hard_keyboard 1
             adb shell wm size 800x1280
             bash android/tests/run-projection-test.sh
             adb exec-out run-as org.remotecontrol.share cat cache/verified-phone-screen.jpg > "$GITHUB_WORKSPACE/verified-phone-screen.jpg"
@@ -171,6 +172,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
+            adb shell settings put secure show_ime_with_hard_keyboard 1
             adb shell wm size 800x1280
             bash android/tests/run-projection-test.sh org.remotecontrol.share.DashboardTest,org.remotecontrol.share.PhoneCodeTest
 

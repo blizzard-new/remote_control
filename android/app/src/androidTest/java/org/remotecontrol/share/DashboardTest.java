@@ -2,6 +2,8 @@ package org.remotecontrol.share;
 
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Insets;
 import android.os.Build;
@@ -30,6 +32,62 @@ public class DashboardTest {
             }
         }
         return null;
+    }
+
+    private String evaluate(WebView web, String script) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<String> value = new AtomicReference<>();
+        test.runOnMainSync(() -> web.evaluateJavascript(script, result -> {
+            value.set(result);
+            done.countDown();
+        }));
+        assertTrue(done.await(4, TimeUnit.SECONDS));
+        return value.get();
+    }
+
+    @Test public void focusedRemoteEditorShowsSoftwareKeyboardAndReadsExplicitPaste() throws Exception {
+        Context context = test.getTargetContext();
+        Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
+        DesktopViewerActivity home = (DesktopViewerActivity) test.startActivitySync(intent);
+        try {
+            WebView web = findWebView(home.findViewById(android.R.id.content));
+            long deadline = SystemClock.elapsedRealtime() + 10000;
+            while (!"true".equals(evaluate(web, "document.body?.dataset.page === 'devices'")) &&
+                    SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+            assertEquals("true", evaluate(web, """
+                (() => {
+                    ViewerScreen.setActive(true);
+                    document.querySelector('#stage').hidden = false;
+                    const editor = document.querySelector('#ime');
+                    editor.hidden = false;
+                    editor.focus();
+                    ViewerScreen.keyboard(true);
+                    return document.activeElement === editor;
+                })()
+                """));
+            if (Build.VERSION.SDK_INT >= 30) {
+                AtomicReference<Boolean> visible = new AtomicReference<>(false);
+                deadline = SystemClock.elapsedRealtime() + 7000;
+                do {
+                    test.runOnMainSync(() -> visible.set(
+                        web.getRootWindowInsets().isVisible(WindowInsets.Type.ime())));
+                    if (!visible.get()) SystemClock.sleep(100);
+                } while (!visible.get() && SystemClock.elapsedRealtime() < deadline);
+                assertTrue("System IME should be visible above the immersive viewer", visible.get());
+            }
+            String sample = "中文\n平板";
+            test.runOnMainSync(() -> home.getSystemService(ClipboardManager.class)
+                    .setPrimaryClip(ClipData.newPlainText("test", sample)));
+            evaluate(web, "window.remoteClipboardText = (request, text) => window.copied = [request,text]; ViewerScreen.pasteFromClipboard(41)");
+            deadline = SystemClock.elapsedRealtime() + 5000;
+            String expected = new org.json.JSONArray().put(41).put(sample).toString();
+            while (!expected.equals(evaluate(web, "window.copied")) &&
+                    SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+            assertEquals(expected, evaluate(web, "window.copied"));
+        } finally {
+            test.runOnMainSync(home::finish);
+        }
     }
 
     @Test public void launcherShowsDeviceListInsideSystemBars() throws Exception {

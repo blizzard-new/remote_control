@@ -13,12 +13,18 @@ def validate_event(event):
     if not isinstance(event, dict):
         raise ValueError("輸入事件格式錯誤")
     kind = event.get("kind")
-    if kind not in ("move", "button", "wheel", "key", "release", "text"):
+    if kind not in ("move", "button", "wheel", "key", "release", "text", "paste"):
         raise ValueError("不支援的輸入事件")
     if kind == "text":
         value = event.get("text")
         if not isinstance(value, str) or not 0 < len(value) <= 256 or any(ord(c)<32 or 0xd800<=ord(c)<=0xdfff for c in value):
             raise ValueError("文字輸入無效")
+    if kind == "paste":
+        value = event.get("text")
+        if not isinstance(value, str) or not 0 < len(value) <= 8192 or any(
+            ord(c) < 32 and c not in "\t\r\n" or 0xd800 <= ord(c) <= 0xdfff for c in value
+        ):
+            raise ValueError("請貼上 1 至 8192 個字元的純文字。")
     if kind == "move" or "x" in event or "y" in event:
         if kind not in ("move", "button", "wheel") or not all(_number(event.get(axis), 0, 1) for axis in ("x", "y")):
             raise ValueError("游標超出分享畫面")
@@ -67,6 +73,7 @@ class Desktop:
                 reason = "access"
         result = {
             "control": width > 0 and height > 0,
+            "paste": hasattr(self._backend, "copy_text"),
             "keyboard": hasattr(self._backend,"editable_focus"),
             "privacy": width > 0 and height > 0 and bool(getattr(self._backend, "privacy_supported", False)),
             "width": width,
@@ -107,6 +114,16 @@ class Desktop:
         if not self.capabilities["control"]:
             self.release()
             raise RuntimeError("遠端輸入需要支援的單螢幕桌面")
+        if event["kind"] == "paste":
+            self.release()
+            self._backend.copy_text(event["text"])
+            modifier = "MetaLeft" if sys.platform == "darwin" else "ControlLeft"
+            try:
+                for code, down in ((modifier, True), ("KeyV", True), ("KeyV", False), (modifier, False)):
+                    self._backend.apply({"kind": "key", "code": code, "down": down})
+            finally:
+                self.release()
+            return
         if monitor is None:
             self._backend.apply(event)
         else:

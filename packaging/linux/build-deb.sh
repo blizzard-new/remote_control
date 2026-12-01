@@ -17,7 +17,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: Uniway Remote <https://github.com/blizzard-new/remote_control>
-Depends: libc6 (>= 2.35), libx11-6, libxcb1, libxtst6, libxrandr2, x11-xkb-utils, xdg-utils
+Depends: libc6 (>= 2.35), libx11-6, libxcb1, libxtst6, libxrandr2, x11-xkb-utils, xdg-utils, xclip, xdotool, python3-gi, gir1.2-atspi-2.0
 Description: Uniway Remote cross-network desktop client
  Share and control an X11 desktop or connect to paired desktops and Android devices.
 EOF

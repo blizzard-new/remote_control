@@ -3,6 +3,8 @@
 import ctypes as ct
 from functools import lru_cache
 from pathlib import Path
+import os
+import subprocess
 import sys
 from math import trunc
 from time import monotonic
@@ -278,6 +280,13 @@ class MacBackend:
         else:
             self.quartz.mouse(release, position, cg_button, self._flags(self._keys), self._buttons[button])
             del self._buttons[button]
+
+    def copy_text(self, text):
+        try:
+            subprocess.run(["/usr/bin/pbcopy"], input=text.encode(), check=True, timeout=2,
+                           env={**os.environ, "LC_ALL": "en_US.UTF-8"})
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Mac 剪貼簿目前無法寫入。") from exc
 
     def editable_focus(self):
         bridge = display_bridge()

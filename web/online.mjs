@@ -350,6 +350,8 @@ function closeSession(s, message) {
     }
   } else {
     keyboard(false);
+    $("paste-dialog").close();
+    $("paste-button").hidden = true;
     viewerSession = null;
     mobileView(false);
     $("keyboard-button").hidden =
@@ -708,7 +710,7 @@ async function connectRelay(s) {
         p.control &&
         p.approved &&
         m.t === "keyboard" &&
-        s.tap === m.serial
+        !s.switchingScreen && Number.isInteger(s.tap) && s.tap === m.serial
       ) {
         keyboard(m.editable === true);
         return;
@@ -867,6 +869,7 @@ async function connectRelay(s) {
               s.screenshotTimer = null;
               screenshotStatus(s, "未收到 Windows 的截圖結果。");
             }, 10000);
+            if (mode === "snip") s.sendInput?.({kind: "release"});
             s.relay.json(id, { t: "screenshot", mode, screen: p.screen });
             return true;
           };
@@ -910,6 +913,8 @@ async function connectRelay(s) {
               s.relay.json(id, { t: "input", event, screen: p.screen });
           };
           $("keyboard-button").hidden = !m.keyboard;
+          s.canPaste = m.paste === true;
+          $("paste-button").hidden = !s.canPaste;
           s.detach = attachInput(
             canvas,
             (event) => {
@@ -919,6 +924,8 @@ async function connectRelay(s) {
             { detectText: m.keyboard === true },
           );
         }
+      } else if (p.approved && p.control && s.canPaste && m.t === "paste-result") {
+        screenshotStatus(s, m.error ? safeText(m.error, 100) : "已將文字送到電腦的輸入位置。");
       } else if (p.approved && m.t === "screenshot-result" && s.screenshotTimer) {
         clearTimeout(s.screenshotTimer);
         s.screenshotTimer = null;
@@ -1058,6 +1065,8 @@ function request(s, p, name) {
         editable: m.editable,
         serial: m.serial,
       });
+    if (m.type === "paste-result" && p.approved && p.control)
+      s.relay.json(p.id, {t: "paste-result", error: m.error});
     if (m.type === "screenshot-result" && p.approved && p.control)
       s.relay.json(p.id, { t: "screenshot-result", mode: m.mode, filename: m.filename, error: m.error });
     if (m.type === "approved") {
@@ -1096,6 +1105,7 @@ function request(s, p, name) {
         t: "approved",
         control: p.control,
         keyboard: !!s.cap?.keyboard,
+        paste: !!s.cap?.paste,
         windowsScreenshots: s.windowsScreenshots,
         remembered,
         qualityControls: true,
@@ -1590,6 +1600,10 @@ function viewerScreens(s, p, screens) {
   };
 }
 function waitForScreen(s, p, screen) {
+  s.tap = null;
+  s.clipboardRequest = null;
+  $("paste-dialog").close();
+  keyboard(false);
   p.nextJpeg = null;
   p.receivedBase = null;
   p.waitingScreen = true;
@@ -1955,10 +1969,12 @@ const ime = $("ime"),
 let composing = false;
 function keyboard(on) {
   if (on && viewerSession?.sendInput) {
-    ime.hidden = false;
-    ime.value = anchor;
+    if (ime.hidden) {
+      ime.hidden = false;
+      ime.value = anchor;
+      ime.setSelectionRange(1, 1);
+    }
     ime.focus({ preventScroll: true });
-    ime.setSelectionRange(1, 1);
     window.ViewerScreen?.keyboard(true);
   } else if (!ime.hidden) {
     ime.hidden = true;
@@ -1976,6 +1992,7 @@ function commitIME() {
   if (composing || ime.hidden) return;
   const text = ime.value.replace(anchor, "");
   if (!ime.value) special("Backspace");
+  else if (viewerSession?.canPaste && /[\r\n\t]/.test(text)) pasteText(viewerSession, text);
   else if (text) {
     const letters = Array.from(text.replace(/[\x00-\x1f]/g, ""));
     while (letters.length)
@@ -1994,12 +2011,17 @@ ime.oncompositionend = () => {
   setTimeout(commitIME, 0);
 };
 ime.oninput = (e) => {
-  if (!e.isComposing) commitIME();
+  if (e.inputType === "insertFromPaste" && viewerSession?.canPaste && !composing) {
+    const text = ime.value.replace(anchor, "");
+    ime.value = anchor;
+    pasteText(viewerSession, text);
+  } else if (!e.isComposing) commitIME();
 };
 ime.onkeydown = (e) => {
   if (e.isComposing || composing) return;
   if (e.key === "Escape") {
     e.preventDefault();
+    viewerSession.tap = null;
     keyboard(false);
   }
   if (["Enter", "Tab", "Backspace", "Delete"].includes(e.key)) {
@@ -2018,7 +2040,78 @@ ime.onbeforeinput = (e) => {
     special(e.inputType === "deleteContentBackward" ? "Backspace" : "Enter");
   }
 };
-$("keyboard-button").onclick = () => keyboard(ime.hidden);
+$("keyboard-button").onclick = () => {
+  if (!viewerSession?.hasPicture || viewerSession.switchingScreen) return;
+  viewerSession.tap = null;
+  keyboard(true);
+};
+
+let clipboardSerial = 0;
+function pasteText(s, text) {
+  if (!s || !current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen) return;
+  if (typeof text !== "string" || !text || text.length > 16384 || Array.from(text).length > 8192 ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]/u.test(text)) {
+    screenshotStatus(s, "請貼上 1 至 8192 個字元的純文字。");
+    return;
+  }
+  s.sendInput({kind: "paste", text});
+}
+
+function clipboardText(request, text) {
+  const s = viewerSession;
+  if (!s?.canPaste || s.clipboardRequest !== request || !s.hasPicture || s.switchingScreen) return;
+  s.clipboardRequest = null;
+  if (text === null || text === "") {
+    $("paste-dialog").showModal();
+    $("paste-text").focus();
+  } else {
+    pasteText(s, text);
+  }
+}
+window.remoteClipboardText = clipboardText;
+
+async function readClipboard() {
+  const s = viewerSession;
+  if (!s?.canPaste || !s.hasPicture || s.switchingScreen || $("paste-dialog").open) return;
+  s.tap = null;
+  const request = s.clipboardRequest = ++clipboardSerial;
+  if (window.ViewerScreen?.pasteFromClipboard) {
+    window.ViewerScreen.pasteFromClipboard(request);
+    return;
+  }
+  try {
+    clipboardText(request, await navigator.clipboard.readText());
+  } catch {
+    clipboardText(request, null);
+  }
+}
+
+$("paste-button").onclick = (e) => { if (e.isTrusted) readClipboard(); };
+$("paste-cancel").onclick = () => $("paste-dialog").close();
+$("paste-dialog").onclose = () => { $("paste-text").value = ""; };
+$("paste-send").onclick = () => {
+  const text = $("paste-text").value;
+  $("paste-dialog").close();
+  pasteText(viewerSession, text);
+};
+
+// A physical keyboard in the Android viewer should paste from this tablet.
+window.addEventListener("keydown", (e) => {
+  if (e.isTrusted && viewerSession?.canPaste && window.ViewerScreen &&
+      (e.target === canvas || e.target === ime) && e.code === "KeyV" &&
+      (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) readClipboard();
+  }
+}, true);
+for (const field of [canvas, ime]) {
+  field.addEventListener("paste", (e) => {
+    if (!e.isTrusted || !viewerSession?.canPaste || !e.clipboardData) return;
+    e.preventDefault();
+    pasteText(viewerSession, e.clipboardData.getData("text/plain"));
+  });
+}
 function screenshotStatus(s, message, duration = 5500) {
   clearTimeout(s.screenshotStatusTimer);
   $("screenshot-status").textContent = message;
@@ -2035,7 +2128,7 @@ $("video-menu").addEventListener("toggle", () => {
 });
 $("save-screenshot").onclick = () => viewerSession?.screenshot?.("save");
 $("open-snip").onclick = () => viewerSession?.screenshot?.("snip");
-window.remoteControlAndroidScreenshot = () => viewerSession?.screenshot?.("save") === true;
+window.remoteControlAndroidScreenshot = () => viewerSession?.screenshot?.("snip") === true;
 function screenshotKey(event) {
   const s = viewerSession;
   if (!s?.screenshot || !s.hasPicture || s.switchingScreen || event.isComposing) return;
@@ -2046,9 +2139,9 @@ function screenshotKey(event) {
   event.stopImmediatePropagation();
   if (event.type === "keydown" && !event.repeat) {
     s.printPressed = print;
-    s.screenshot("save");
+    s.screenshot("snip");
   } else if (event.type === "keyup" && print) {
-    if (!s.printPressed) s.screenshot("save"); // Some desktop browsers deliver only keyup.
+    if (!s.printPressed) s.screenshot("snip"); // Some desktop browsers deliver only keyup.
     s.printPressed = false;
   }
 }

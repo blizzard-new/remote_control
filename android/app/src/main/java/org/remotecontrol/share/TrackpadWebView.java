@@ -37,9 +37,16 @@ final class TrackpadWebView extends WebView {
         screenshotHeld = false;
     }
 
+    static boolean isScreenshotKey(KeyEvent event) {
+        int key = event.getKeyCode();
+        return key == KeyEvent.KEYCODE_SYSRQ || key == KeyEvent.KEYCODE_SCREENSHOT ||
+                (key == KeyEvent.KEYCODE_UNKNOWN && event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+                        (event.getScanCode() == 99 || event.getScanCode() == 210));
+    }
+
     boolean routeScreenshotKey(KeyEvent event) {
         if (!screenshotEnabled || !committed || !DesktopOrigin.matches(origin, getUrl()) ||
-                event.getKeyCode() != KeyEvent.KEYCODE_SYSRQ ||
+                !isScreenshotKey(event) ||
                 (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP))
             return false;
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;

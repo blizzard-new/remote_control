@@ -47,6 +47,20 @@ class NativeInputTests(unittest.TestCase):
         self.records = []
         self.native._send = self.records.append
 
+    def test_paste_uses_one_clipboard_write_and_os_paste_shortcut(self):
+        host = Desktop.__new__(Desktop)
+        host._backend = Mock()
+        host._backend.geometry.return_value = (320, 180)
+        text = "第一行\r\n第二行\t😀"
+        host.apply({"kind": "paste", "text": text})
+        host._backend.copy_text.assert_called_once_with(text)
+        mod = "MetaLeft" if sys.platform == "darwin" else "ControlLeft"
+        keys = [(c.args[0]["code"], c.args[0]["down"]) for c in host._backend.apply.call_args_list]
+        self.assertEqual(keys, [(mod, True), ("KeyV", True), ("KeyV", False), (mod, False)])
+        for bad in ("", "a" * 8193, "a\0b", "\ud800"):
+            with self.assertRaises(ValueError):
+                host.apply({"kind": "paste", "text": bad})
+
     def test_move_and_drag_release_use_win32_button_order(self):
         self.native.apply({"kind": "button", "button": 1, "down": True, "x": 1, "y": 0.5})
         self.native.release_all()

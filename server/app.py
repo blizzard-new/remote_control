@@ -224,9 +224,13 @@ class Room:
             await self.primary_capture.stop()
 
     async def check_keyboard(self, peer, serial):
-        await asyncio.sleep(0.12)
+        editable = False
         try:
-            editable = await asyncio.to_thread(self.desktop.editable_focus)
+            for delay in (0.09, 0.20):
+                await asyncio.sleep(delay)
+                editable = await asyncio.to_thread(self.desktop.editable_focus)
+                if editable:
+                    break
         except (OSError,RuntimeError):
             editable = False
         if self.peers.get(peer.id) is peer and peer.control:
@@ -301,12 +305,16 @@ class Room:
                     self.desktop.apply(event, self.monitors[screen])
                 else:
                     return
+                if event.get("kind") == "paste":
+                    return await send(peer.socket, "paste-result")
                 serial = event.get("tap")
                 if (event.get("kind") == "button" and event.get("down") is False and type(serial) is int
                         and 0 < serial <= 2147483647 and self.desktop.capabilities.get("keyboard")):
                     if peer.focus_task: peer.focus_task.cancel()
                     peer.focus_task = asyncio.create_task(self.check_keyboard(peer, serial))
             except (OSError, ValueError, RuntimeError) as exc:
+                if message["event"].get("kind") == "paste":
+                    return await send(peer.socket, "paste-result", error="電腦無法貼上文字，請確認輸入位置後再試一次。")
                 await error(host, str(exc), id=peer.id)
         else:
             await error(host, "此裝置的權限無法執行這個操作。", id=peer.id)

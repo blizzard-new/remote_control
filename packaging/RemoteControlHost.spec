@@ -7,7 +7,7 @@ analysis = Analysis(
     [str(project / "scripts" / "windows_host.py")],
     pathex=[str(project)],
     binaries=[(str(project / "build" / "libRemoteControlDisplay.dylib"), ".")] if sys.platform == "darwin" else ([(str(project / "build/focus/Release/EditableFocus.dll"), ".")] if sys.platform == "win32" else []),
-    datas=[(str(project / "web"), "web")],
+    datas=[(str(project / "web"), "web")] + ([(str(project / "native/linux_focus.py"), "native")] if sys.platform.startswith("linux") else []),
     hiddenimports=[],
 )
 archive = PYZ(analysis.pure)
@@ -16,7 +16,7 @@ if sys.platform == "darwin":
               name="RemoteControl", console=False, upx=False)
     files = COLLECT(exe, analysis.binaries, analysis.datas, name="RemoteControl", upx=False)
     app = BUNDLE(files, name="RemoteControl.app", bundle_identifier="org.remotecontrol.desktop",
-                 version="0.5.11", icon=str(project / "packaging" / "uniway-remote.icns"),
+                 version="0.5.12", icon=str(project / "packaging" / "uniway-remote.icns"),
                  info_plist={"NSHighResolutionCapable": True})
 elif sys.platform == "win32":
     exe = EXE(archive, analysis.scripts, analysis.binaries, analysis.datas, [],

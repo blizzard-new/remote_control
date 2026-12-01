@@ -33,7 +33,7 @@
         </nav>
         <div class="rail-bottom">
           <i data-i="shield-check"></i
-          ><span>Uniway Remote<small>版本 0.5.11</small></span>
+          ><span>Uniway Remote<small>版本 0.5.12</small></span>
         </div>
       </aside>
       <header class="top">
@@ -208,6 +208,12 @@
         spellcheck="false"
         hidden
       ></textarea>
+      <dialog id="paste-dialog" aria-labelledby="paste-title">
+        <label id="paste-title" for="paste-text">貼到遠端電腦</label>
+        <textarea id="paste-text" rows="4" placeholder="長按此處，貼上本機複製的文字"></textarea>
+        <button id="paste-cancel">取消</button>
+        <button id="paste-send">貼到電腦</button>
+      </dialog>
       <div class="viewer-notes">
         <span id="view-mode" hidden>僅供觀看</span>
         <span id="save-warning" role="status" hidden></span>
@@ -218,12 +224,13 @@
         <button id="keyboard-button" hidden aria-label="手機鍵盤">
           <i data-i="keyboard"></i>
         </button>
+        <button id="paste-button" hidden aria-label="貼上本機剪貼簿文字">貼上</button>
         <details id="screenshot-menu" hidden>
           <summary aria-label="在 Windows 截圖">截圖</summary>
           <div class="screenshot-options">
             <button id="save-screenshot">儲存目前螢幕 PNG</button>
             <button id="open-snip">開啟 Windows 截圖工具</button>
-            <p>鍵盤也可按 Ctrl + Alt + Shift + S</p>
+            <p>開啟截圖工具也可按 Ctrl + Alt + Shift + S</p>
           </div>
         </details>
         <details id="video-menu">

@@ -103,6 +103,13 @@ class WindowsBackend:
         self.privacy_supported = sys.getwindowsversion().build >= 19041 and not primary_only
         self._curtain = PrivacyCurtain()
 
+    def copy_text(self, text):
+        import pyperclip
+        try:
+            pyperclip.copy(text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n"))
+        except pyperclip.PyperclipException as exc:
+            raise RuntimeError("Windows 剪貼簿目前無法寫入。") from exc
+
     def editable_focus(self):
         path = Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1] / "build/focus/Release")) / "EditableFocus.dll"
         if not path.is_file(): return False

@@ -65,13 +65,19 @@ public class TrackpadWebViewTest {
                 view.setScreenshotEnabled(true);
                 assertTrue(view.routeScreenshotKey(printDown));
                 assertTrue(view.routeScreenshotKey(printUp));
+                assertTrue(view.routeScreenshotKey(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SCREENSHOT)));
+                assertTrue(view.routeScreenshotKey(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SCREENSHOT)));
+                KeyEvent raw = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_UNKNOWN,
+                        0, 0, 1, 99, 0, InputDevice.SOURCE_KEYBOARD);
+                assertTrue(view.routeScreenshotKey(raw));
+                assertTrue(view.routeScreenshotKey(KeyEvent.changeAction(raw, KeyEvent.ACTION_UP)));
                 view.setScreenshotEnabled(false);
                 assertFalse(view.routeScreenshotKey(printUp));
             });
             CountDownLatch checked = new CountDownLatch(1);
             AtomicReference<String> result = new AtomicReference<>();
             test.runOnMainSync(() -> current.get().evaluateJavascript("""
-                    screenshots===1 && events.length===1 && domWheel===0 && events[0][0]===0.5 && events[0][1]===0.5 &&
+                    screenshots===3 && events.length===1 && domWheel===0 && events[0][0]===0.5 && events[0][1]===0.5 &&
                     events[0][2]>0 && events[0][2]<1 && events[0][3]<0 && events[0][3]>-1
                     """, value -> { result.set(value); checked.countDown(); }));
             assertTrue(checked.await(5, TimeUnit.SECONDS));
