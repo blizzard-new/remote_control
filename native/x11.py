@@ -172,7 +172,7 @@ class X11Backend:
     def _text_command(self, command, text):
         try:
             subprocess.run(command, input=text.encode(), env=desktop_env(), check=True,
-                           timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError("Linux 無法輸入文字，請確認已安裝 xclip 和 xdotool。") from exc
 
@@ -186,7 +186,9 @@ class X11Backend:
             self.release_all()
             return
         if kind == "text":
-            self._text_command(["xdotool", "type", "--clearmodifiers", "--delay", "0", "--file", "-"], event["text"])
+            # Unicode may need a temporary X key mapping. Give the focused app time
+            # to consume each mapping before xdotool restores the original one.
+            self._text_command(["xdotool", "type", "--clearmodifiers", "--delay", "12", "--file", "-"], event["text"])
             return
         if "x" in event:
             width, height = self.size
