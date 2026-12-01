@@ -91,6 +91,49 @@ async def visible_phone(page):
 
 
 class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
+    async def test_linux_without_x11_reports_blocked_sharing_before_approval(self):
+        class WaylandScreen(Screen):
+            capture_blocked = "wayland"
+
+            async def frame(self, **_settings):
+                raise AssertionError("no capture before an available desktop")
+
+        with TemporaryDirectory() as tmp, patch("server.app.platform.system", return_value="Linux"):
+            desktop_app = create_app(
+                "desktop", RecordingDesktop(), device_store=Path(tmp) / "desktop",
+                primary_capture=WaylandScreen(b""),
+            )
+            phone_app = create_app("phone", RecordingDesktop(), device_store=Path(tmp) / "phone")
+            async with AsyncExitStack() as stack:
+                relay = await stack.enter_async_context(TestServer(relay_app()))
+                site = await stack.enter_async_context(TestServer(desktop_app))
+                mobile_site = await stack.enter_async_context(TestServer(phone_app))
+                address = str(relay.make_url("/")).rstrip("/")
+                browser = await launch_browser(stack)
+                desktop = await open_device(browser, site, address, "Linux PC", "Linux", "desktop")
+                await expect(desktop.locator("#host-capture-note")).to_contain_text("目前使用 Wayland")
+                for view_only in (False, True):
+                    phone = await browser.new_page(viewport={"width": 400, "height": 800})
+                    await phone.add_init_script(f"localStorage.setItem('rc-relay', {json.dumps(address)});")
+                    await phone.goto(str(mobile_site.make_url("/online.html")))
+                    action = "#action-view" if view_only else "#action-connect"
+                    await phone.locator("#self").click()
+                    await phone.locator(action).click()
+                    await phone.locator("#code").fill(await desktop.locator("#invite").input_value())
+                    await expect(phone.locator("#message")).to_contain_text("改用 X11（Xorg）")
+                    await expect(phone.locator("#stage")).to_be_hidden()
+                    await expect(phone.locator("#joining")).to_be_hidden()
+                    await expect(desktop.locator("#devices .device")).to_have_count(0)
+                    await expect(phone.locator("#device-count")).to_have_text("0")
+                    await expect(desktop.locator("#device-count")).to_have_text("0")
+                    await phone.close()
+                await expect(desktop.locator("#action-connect")).to_have_text("控制其他裝置")
+                await desktop.locator("#action-connect").click()
+                await expect(desktop.locator("#code")).to_be_visible()
+                await desktop.locator("#self").click()
+                await desktop.locator("#action-settings").click()
+                await expect(desktop.locator("#settings-panel")).to_be_visible()
+
     async def test_scrolling_preserves_selected_resolution_and_uses_native_jpeg(self):
         source = Image.effect_noise((2560, 1760), 67).convert("RGB")
         draw = ImageDraw.Draw(source)

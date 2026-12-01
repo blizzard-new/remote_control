@@ -1,6 +1,7 @@
 """Native capabilities for a host with one physical desktop display."""
 
 import sys
+from .linux import X11SessionError
 
 
 def _number(value, lower, upper):
@@ -35,6 +36,7 @@ class Desktop:
     def __init__(self, *, primary_only=False):
         self._backend = None
         self._failure = ""
+        self.x11_session_issue = None
         try:
             if sys.platform == "win32":
                 from .windows import WindowsBackend
@@ -45,6 +47,9 @@ class Desktop:
             elif sys.platform.startswith("linux"):
                 from .x11 import X11Backend
                 self._backend = X11Backend(extended=primary_only)
+        except X11SessionError as exc:
+            self.x11_session_issue = exc.reason
+            self._failure = str(exc)
         except (AttributeError, ImportError, OSError, RuntimeError) as exc:
             # Video sharing still works without a usable native desktop.
             self._failure = str(exc)

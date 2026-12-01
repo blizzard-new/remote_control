@@ -180,9 +180,11 @@ function renderDevices() {
   $("hostbox").hidden = !!selected || !token || viewerSession;
   $("phone-share").hidden = !window.PhoneDevices || !!selected;
   $("action-connect").querySelector("span").textContent =
-    selected?.platform === "Android" ? "操作手機" : "遠端控制";
+    selected?.platform === "Android" ? "操作手機"
+      : !selected && platform === "Linux" ? "控制其他裝置" : "遠端控制";
   $("action-view").querySelector("span").textContent =
-    selected?.platform === "Android" ? "觀看手機畫面" : "觀看模式";
+    selected?.platform === "Android" ? "觀看手機畫面"
+      : !selected && platform === "Linux" ? "觀看其他裝置" : "觀看模式";
   $("forget").hidden = !selected;
 }
 async function refreshDevices(action, item) {
@@ -320,6 +322,19 @@ function viewerNote(s, message) {
   if (s !== viewerSession) return;
   $("joining-note").textContent = message;
   say(message);
+}
+function linuxCaptureGuide(reason) {
+  if (reason === "wayland")
+    return "這台 Linux 電腦目前使用 Wayland，無法分享整個畫面或接受遠端操作。請在電腦登出，改用 X11（Xorg）登入後，重新開啟 Uniway Remote。";
+  if (reason === "no-x11-display")
+    return "這台 Linux 電腦的 Uniway Remote 沒有連到 X11 桌面。請在電腦登入 X11（Xorg），再從應用程式選單重新開啟 Uniway Remote。";
+  return "";
+}
+function showHostCaptureStatus(s) {
+  const note = $("host-capture-note");
+  const message = linuxCaptureGuide(s.cap?.captureBlocked);
+  if (note.textContent !== message) note.textContent = message;
+  note.hidden = !message;
 }
 function closeSession(s, message) {
   if (!current(s)) return;
@@ -698,12 +713,14 @@ async function connectRelay(s) {
         keyboard(m.editable === true);
         return;
       }
-      if (!s.host && m.t === "capture-error" && p.approved) {
+      if (!s.host && m.t === "capture-error") {
+        const linuxGuide = linuxCaptureGuide(m.reason);
+        if (!p.approved && !linuxGuide) return;
         closeSession(
           s,
-          m.platform === "Darwin" && m.reason === "permission"
+          linuxGuide || (m.platform === "Darwin" && m.reason === "permission"
             ? "macOS 回報螢幕擷取被拒絕。若「螢幕與系統錄音」已開，請在 Mac 的進階設定重新開啟 RemoteControl。"
-            : "對方暫時無法擷取畫面。請確認對方螢幕已喚醒，再重新連線。",
+            : "對方暫時無法擷取畫面。請確認對方螢幕已喚醒，再重新連線。"),
         );
         return;
       }
@@ -1029,7 +1046,7 @@ function request(s, p, name) {
       p.localId = m.id;
       if (m.capabilities) s.cap = m.capabilities;
       renderRequest(s, p);
-      if (!p.claiming) {
+      if (!p.claiming && !p.ending) {
         selected = null;
         renderDevices();
         go("devices");
@@ -1113,6 +1130,11 @@ function placeHostRequests() {
 }
 function renderRequest(s, p) {
   p.row?.remove();
+  const blocked = s.cap?.captureBlocked;
+  if (!p.approved && linuxCaptureGuide(blocked)) {
+    if (!p.ending) endCaptureViewer(s, p, blocked);
+    return;
+  }
   if (!p.approved && p.pair?.saved) {
     const grant = contacts.find(
       (c) => c.listen === p.pair.listen && c.address === s.address,
@@ -1699,23 +1721,18 @@ function startCapture(s) {
     }
   };
 }
+async function endCaptureViewer(s, peer, reason) {
+  peer.ending = true;
+  await s.relay.json(peer.id, { t: "capture-error", platform, reason });
+  if (current(s) && s.peers.get(peer.id) === peer) s.relay.drop(peer.id);
+}
 async function captureFailed(s, reason, kind = "unavailable") {
   if (!current(s)) return;
   s.hasFrame = false;
   s.reading = false;
   say(reason || "無法擷取主螢幕，請檢查系統權限後再連線。");
   const viewers = [...s.peers.values()].filter((p) => p.approved && !p.ending);
-  for (const peer of viewers) peer.ending = true;
-  await Promise.all(
-    viewers.map(async (peer) => {
-      await s.relay.json(peer.id, {
-        t: "capture-error",
-        platform,
-        reason: kind,
-      });
-      if (current(s) && s.peers.get(peer.id) === peer) s.relay.drop(peer.id);
-    }),
-  );
+  await Promise.all(viewers.map((peer) => endCaptureViewer(s, peer, kind)));
 }
 function standby() {
   clearTimeout(hostRetry);
@@ -1749,6 +1766,7 @@ function standby() {
         clearTimeout(s.deadline);
         s.localCode = m.code;
         s.cap = m.capabilities;
+        showHostCaptureStatus(s);
         s.primary = m.primaryCapture;
         s.captureSequence = m.captureSequence === true;
         s.windowsScreenshots = m.windowsScreenshots === true;
@@ -1781,6 +1799,7 @@ function standby() {
         const changed =
           JSON.stringify(s.cap) !== JSON.stringify(m.capabilities);
         s.cap = m.capabilities;
+        if (changed) showHostCaptureStatus(s);
         updateHostScreens(s, m.screens);
         if (changed)
           for (const p of s.peers.values())

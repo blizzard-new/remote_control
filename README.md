@@ -52,6 +52,8 @@ Windows 更新完成後，從開始功能表開啟 **RemoteControl**，並在「
 
 在 Ubuntu／Debian 的 64 位元 x86 系統，下載 `RemoteControl-Linux-amd64.deb` 後以套件管理員開啟，或執行 `sudo apt install ./RemoteControl-Linux-amd64.deb`。從應用程式選單開啟 Uniway Remote 後，瀏覽器會開啟裝置列表，可使用同一套四碼配對和跨網路連線。分享及操作 Linux 整個桌面需要登入 X11 工作階段，例如登入頁面選擇「Ubuntu on Xorg」。Wayland 桌面可使用程式連到其他裝置。 [下載頁](https://github.com/blizzard-new/remote_control/releases/latest)
 
+可在 Linux 桌面的終端機執行 `echo "$XDG_SESSION_TYPE"` 確認目前的工作階段。若顯示 `wayland`，先登出，在登入畫面的工作階段選單選擇 Xorg 或 X11（依桌面環境而定），再登入並從應用程式選單重新開啟 Uniway Remote。
+
 **區網專用模式**可用 `.\RemoteControl-Windows-x64.exe --lan` 啟動。選擇這台電腦的區網 IPv4 位址；例如電腦是 `192.168.1.20`，平板就開啟 `https://192.168.1.20:8443/`。請保持啟動視窗開啟。[建置與下載](https://github.com/blizzard-new/remote_control/actions?query=workflow%3A%22Build+and+test%22)
 
 **在 Mac 或其他電腦上從原始碼啟動**，請使用 Python 3.11 以上版本，在專案目錄執行以下指令。將範例 IP 換成被控制電腦的 Wi-Fi 或乙太網路 IPv4 位址。

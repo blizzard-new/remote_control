@@ -4,6 +4,7 @@ import ctypes as C
 import os
 import re
 import subprocess
+from .linux import require_x11_display, X11SessionError
 from .monitors import Monitor
 
 
@@ -69,9 +70,7 @@ class X11Backend:
 
     def __init__(self, *, extended=False):
         self.extended = extended
-        display_name = os.environ.get("DISPLAY")
-        if not display_name or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            raise RuntimeError("遠端輸入需要原生 X11 工作階段")
+        display_name = require_x11_display()
         self.x = C.CDLL("libX11.so.6")
         self.xt = C.CDLL("libXtst.so.6")
         self.rr = C.CDLL("libXrandr.so.2")
@@ -97,14 +96,14 @@ class X11Backend:
 
         self.display = self.x.XOpenDisplay(os.fsencode(display_name))
         if not self.display:
-            raise RuntimeError("無法開啟 X11 顯示器")
+            raise X11SessionError("no-x11-display")
         self.keys, self.buttons = set(), set()
         self.remainder = [0.0, 0.0]
         try:
             scratch = [_INT() for _ in range(4)]
             args = [C.byref(value) for value in scratch]
             if self.x.XQueryExtension(self.display, b"XWAYLAND", *args[:3]):
-                raise RuntimeError("XWayland 無法控制整個 Wayland 桌面")
+                raise X11SessionError("wayland")
             if not self.xt.XTestQueryExtension(self.display, *args):
                 raise RuntimeError("需要 XTEST 擴充功能")
             if not self.rr.XRRQueryVersion(self.display, *args[:2]) or (scratch[0].value, scratch[1].value) < (1, 5):

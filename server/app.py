@@ -16,6 +16,7 @@ import subprocess
 from time import monotonic
 
 from aiohttp import web, WSMsgType
+from native.linux import X11SessionError
 
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -84,6 +85,13 @@ class Room:
     @property
     def windows_screenshots(self):
         return getattr(self.primary_capture, "windows_screenshots", False) is True
+
+    def host_capabilities(self):
+        capabilities = self.desktop.capabilities
+        blocked = getattr(self.primary_capture, "capture_blocked", None)
+        if blocked:
+            return {**capabilities, "captureBlocked": blocked}
+        return capabilities
 
     async def take_screenshot(self, peer, mode, monitor):
         if self.peers.get(peer.id) is not peer or not peer.control:
@@ -203,7 +211,8 @@ class Room:
         except (RuntimeError, OSError, EOFError, TimeoutError, subprocess.SubprocessError) as exc:
             if host is self.host:
                 await send(host, "capture-error", frame=frame, message=str(exc) or "無法擷取主螢幕。",
-                           reason="permission" if isinstance(exc, PermissionError) else "unavailable")
+                           reason=(exc.reason if isinstance(exc, X11SessionError) else
+                                   "permission" if isinstance(exc, PermissionError) else "unavailable"))
 
     async def stop_capture(self):
         self.previous_capture = None
@@ -227,7 +236,7 @@ class Room:
         host = self.host
         kind = message.get("type")
         if kind == "capabilities":
-            return await send(host, "capabilities", capabilities=self.desktop.capabilities, screens=self.display_state())
+            return await send(host, "capabilities", capabilities=self.host_capabilities(), screens=self.display_state())
         if kind == "primary-frame":
             if self.primary_capture and any(p.approved for p in self.peers.values()):
                 frame = message.get("frame", 0)
@@ -344,7 +353,7 @@ class Room:
                     is_loopback(request.remote) and matches(message.get("token"), self.token)):
                 self.host = socket
                 self.code = secrets.token_urlsafe(12)
-                await send(socket, "hosted", code=self.code, capabilities=self.desktop.capabilities,
+                await send(socket, "hosted", code=self.code, capabilities=self.host_capabilities(),
                            iceServers=self.ice_servers, primaryCapture=self.primary_capture is not None,
                            screens=self.display_state(), captureSequence=True,
                            windowsScreenshots=self.windows_screenshots)
@@ -357,7 +366,7 @@ class Room:
                 peer = Peer(secrets.token_urlsafe(12), name.strip(), socket, monotonic())
                 self.peers[peer.id] = peer
                 host = self.host
-                fields = {"capabilities": self.desktop.capabilities} if self.primary_capture and is_loopback(request.remote) else {}
+                fields = {"capabilities": self.host_capabilities()} if self.primary_capture and is_loopback(request.remote) else {}
                 await send(socket, "pending", id=peer.id, **fields)
                 await send(host, "request", id=peer.id, name=peer.name)
             else:

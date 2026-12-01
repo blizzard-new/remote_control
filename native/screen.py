@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from PIL import Image, ImageGrab
+from .linux import require_x11_display, X11SessionError
 
 
 class PrimaryScreen:
@@ -17,6 +18,21 @@ class PrimaryScreen:
         self.lock = asyncio.Lock()
         self.mac_prompted = False
         self.desktop = desktop
+
+    def x11_display(self):
+        reason = getattr(self.desktop, "x11_session_issue", None)
+        if reason:
+            raise X11SessionError(reason)
+        return require_x11_display()
+
+    @property
+    def capture_blocked(self):
+        if sys.platform.startswith("linux"):
+            try:
+                self.x11_display()
+            except X11SessionError as exc:
+                return exc.reason
+        return None
 
     def displays(self):
         if sys.platform == "win32":
@@ -43,11 +59,9 @@ class PrimaryScreen:
             with _windows_grab(monitor) as image:
                 return self._encode(image, edge, sharp)
         if sys.platform.startswith("linux"):
-            import os
-            if not os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
-                raise RuntimeError("請登入 Linux 的原生 X11 桌面來分享整個畫面。")
+            display = self.x11_display()
             # Explicit X11 selection avoids platform tools or XWayland fallbacks.
-            with ImageGrab.grab(xdisplay="", bbox=monitor.bounds if monitor else None) as image:
+            with ImageGrab.grab(xdisplay=display, bbox=monitor.bounds if monitor else None) as image:
                 return self._encode(image, edge, sharp)
         with ImageGrab.grab(bbox=monitor.bounds if monitor else None,
                             all_screens=monitor is not None, include_layered_windows=True) as image:
