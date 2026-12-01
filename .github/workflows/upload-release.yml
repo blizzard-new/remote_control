@@ -14,8 +14,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_ID: '46635048157'
-      SOURCE_SHA: 03e441293975ffd55906690fc1c55d6d6a540f3a
+      BUILD_ID: '46637855294'
+      SOURCE_SHA: 89b1e0082f8d1343ffcb2f7383da0c426153e016
     steps:
       - uses: actions/checkout@v4
       - name: Check build and draft target
@@ -35,7 +35,7 @@ jobs:
           gh release view v0.5.12 --json isDraft,targetCommitish | jq -e --arg sha "$SOURCE_SHA" '.isDraft and .targetCommitish == $sha'
       - uses: actions/download-artifact@v4
         with:
-          run-id: 46635048157
+          run-id: 46637855294
           github-token: ${{ github.token }}
           path: build-artifacts
       - name: Assemble and checksum downloads
@@ -52,7 +52,7 @@ jobs:
           cd downloads
           gh release download v0.5.11 -p RemoteControl-Server-Windows.zip
           sha256sum --check <<'SUMS'
-          6e7e42eb87dd34e57b00029d31619a4d6531ba23b0a6ad8622e026d8246cc03c  RemoteControl-Android.apk
+          d0b0c0e04882e15c706a95085cf3a68bd6840664bdea407117cef10894c82dbc  RemoteControl-Android.apk
           8eb76853034c37604f13d8ae9fc657de4503be1c5f365cb954554c5c5ac22c2d  RemoteControl-Server-Windows.zip
           SUMS
           sha256sum RemoteControl* > SHA256SUMS.txt
