@@ -7,11 +7,9 @@ using Microsoft::WRL::ComPtr;
 extern "C" __declspec(dllexport) BOOL __stdcall IsEditableFocus() {
     // Classic Win32 editors and some embedded widgets expose only a thread caret.
     GUITHREADINFO gui{sizeof(GUITHREADINFO)};
-    if (GetGUIThreadInfo(0, &gui) && gui.hwndCaret && gui.hwndCaret == gui.hwndFocus)
-        return TRUE;
+    BOOL editable = GetGUIThreadInfo(0, &gui) && gui.hwndCaret && gui.hwndCaret == gui.hwndFocus;
     HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return FALSE;
-    BOOL editable = FALSE;
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return editable;
     {
         ComPtr<IUIAutomation> automation;
         ComPtr<IUIAutomationElement> focused;
@@ -28,7 +26,7 @@ extern "C" __declspec(dllexport) BOOL __stdcall IsEditableFocus() {
             else {
                 VARIANT available{};
                 if (SUCCEEDED(focused->GetCurrentPropertyValue(UIA_IsTextEditPatternAvailablePropertyId,&available)))
-                    editable = available.vt == VT_BOOL && available.boolVal == VARIANT_TRUE;
+                    editable = editable || (available.vt == VT_BOOL && available.boolVal == VARIANT_TRUE);
                 VariantClear(&available);
             }
         }
