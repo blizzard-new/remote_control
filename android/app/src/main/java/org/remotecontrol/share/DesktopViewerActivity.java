@@ -37,6 +37,7 @@ public class DesktopViewerActivity extends Activity {
         immersive = active;
         if (!active) {
             waitingForKeyboardFocus = false;
+            if (viewer != null) viewer.setRemoteEditorToken(0);
             setViewerFrameRate(0);
         }
         insets.setImmersive(active);
@@ -155,6 +156,9 @@ public class DesktopViewerActivity extends Activity {
             },"PhoneUpdates");
             view.addJavascriptInterface(new PhoneDevices(this), "PhoneDevices");
             view.addJavascriptInterface(new Object() {
+                @JavascriptInterface public void setRemoteEditor(int token) {
+                    runOnUiThread(() -> { if (viewer == view) view.setRemoteEditorToken(immersive ? token : 0); });
+                }
                 @JavascriptInterface public void keyboard(boolean show) {
                     runOnUiThread(() -> {
                         if (viewer != view) return;

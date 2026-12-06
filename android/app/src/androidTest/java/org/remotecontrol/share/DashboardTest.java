@@ -132,10 +132,11 @@ public class DashboardTest {
                     editor.setSelectionRange(1, 1);
                     window.editRequests = [];
                     window.editEvents = [];
-                    for (const type of ['beforeinput','input','keydown'])
+                    for (const type of ['beforeinput','input','keydown','remote-delete'])
                         editor.addEventListener(type, e => {
                             editEvents.push([type,e.inputType || e.key,e.cancelable]);
                             if (type === 'input') editRequests.push(e.inputType);
+                            if (type === 'remote-delete') editRequests.push(e.detail < 0 ? 'deleteContentBackward' : 'deleteContentForward');
                         });
                     ViewerScreen.keyboard(true);
                     return document.activeElement === editor;
@@ -162,7 +163,8 @@ public class DashboardTest {
                 boolean backward = i < 3;
                 CountDownLatch submitted = new CountDownLatch(1);
                 handler.post(() -> {
-                    connection.get().deleteSurroundingText(backward ? 1 : 0, backward ? 0 : 1);
+                    if (backward) connection.get().deleteSurroundingText(1, 0);
+                    else connection.get().deleteSurroundingTextInCodePoints(0, 1);
                     submitted.countDown();
                 });
                 assertTrue(submitted.await(4, TimeUnit.SECONDS));

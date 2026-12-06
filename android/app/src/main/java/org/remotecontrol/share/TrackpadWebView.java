@@ -2,6 +2,9 @@ package org.remotecontrol.share;
 
 import android.content.Context;
 import android.view.InputDevice;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
@@ -13,6 +16,7 @@ final class TrackpadWebView extends WebView {
     private final String origin;
     private final ViewConfiguration config;
     private int documentVersion;
+    private volatile int remoteEditorToken;
     private boolean committed;
     private boolean screenshotEnabled, screenshotHeld;
 
@@ -25,6 +29,7 @@ final class TrackpadWebView extends WebView {
     void navigationStarted() {
         documentVersion++;
         committed = false;
+        remoteEditorToken = 0;
         setScreenshotEnabled(false);
     }
 
@@ -35,6 +40,55 @@ final class TrackpadWebView extends WebView {
     void setScreenshotEnabled(boolean enabled) {
         screenshotEnabled = enabled;
         screenshotHeld = false;
+    }
+
+    void setRemoteEditorToken(int token) {
+        remoteEditorToken = committed && DesktopOrigin.matches(origin, getUrl()) ? token : 0;
+    }
+
+    @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+        InputConnection base = super.onCreateInputConnection(info);
+        if (base == null || !origin.equals("https://appassets.androidplatform.net")) return base;
+        return new InputConnectionWrapper(base, false) {
+            // A keyboard can start composition and delete a candidate in one IME batch,
+            // before the corresponding DOM compositionstart reaches the Java bridge.
+            private boolean composing;
+            @Override public boolean setComposingText(CharSequence text, int position) {
+                composing = text != null && text.length() > 0;
+                return super.setComposingText(text, position);
+            }
+            @Override public boolean setComposingRegion(int start, int end) {
+                composing = start != end;
+                return super.setComposingRegion(start, end);
+            }
+            @Override public boolean finishComposingText() {
+                composing = false;
+                return super.finishComposingText();
+            }
+            @Override public boolean commitText(CharSequence text, int position) {
+                composing = false;
+                return super.commitText(text, position);
+            }
+            private boolean remoteDelete(int before, int after) {
+                int token = remoteEditorToken;
+                if (token == 0 || composing || before < 0 || after < 0 ||
+                        (before == 0) == (after == 0) || Math.max(before, after) > 128) return false;
+                // The remote document owns the real caret. Editing WebView's tiny placeholder
+                // instead lets Chromium overwrite its restored selection at the end of the batch.
+                int count = after - before;
+                return post(() -> {
+                    if (remoteEditorToken != token || !hasWindowFocus() || !DesktopOrigin.matches(origin, getUrl())) return;
+                    evaluateJavascript("document.activeElement?.dataset.remoteEditor === '" + token +
+                            "' && document.activeElement.dispatchEvent(new CustomEvent('remote-delete',{detail:" + count + "}))", null);
+                });
+            }
+            @Override public boolean deleteSurroundingText(int before, int after) {
+                return remoteDelete(before, after) || super.deleteSurroundingText(before, after);
+            }
+            @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+                return remoteDelete(before, after) || super.deleteSurroundingTextInCodePoints(before, after);
+            }
+        };
     }
 
     static boolean isScreenshotKey(KeyEvent event) {

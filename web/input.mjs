@@ -77,7 +77,25 @@ export function tapKey(send, code) {
 // beforeinput can leave Android's InputConnection believing the buffer is empty.
 export function bindRemoteEditor(field, {onKey, onText, onEscape}) {
   const anchor = "\u200b";
-  let composing = false, compositionTimer;
+  let composing = false, compositionTimer, editorGeneration = 0;
+  function syncAndroidEditor() {
+    const bridge = field.ownerDocument.defaultView.ViewerScreen;
+    if (!bridge?.setRemoteEditor) return;
+    const active = !field.hidden && !composing && field.ownerDocument.activeElement === field;
+    const token = active ? ++editorGeneration : 0;
+    field.dataset.remoteEditor = String(token);
+    bridge.setRemoteEditor(token);
+  }
+  field.addEventListener('focus', syncAndroidEditor);
+  field.addEventListener('blur', () => {
+    field.dataset.remoteEditor = '0';
+    field.ownerDocument.defaultView.ViewerScreen?.setRemoteEditor?.(0);
+  });
+  field.addEventListener('remote-delete', e => {
+    if (field.hidden || composing || field.ownerDocument.activeElement !== field ||
+        !Number.isInteger(e.detail) || Math.abs(e.detail) > 128) return;
+    for (let i = 0; i < Math.abs(e.detail); i++) onKey(e.detail < 0 ? 'Backspace' : 'Delete');
+  });
   function reset() {
     field.value = anchor + anchor;
     field.setSelectionRange(1, 1);
@@ -88,9 +106,13 @@ export function bindRemoteEditor(field, {onKey, onText, onEscape}) {
     if (text) onText(text, pasted);
     reset();
   }
-  field.addEventListener('compositionstart', () => { composing = true; });
+  field.addEventListener('compositionstart', () => {
+    composing = true;
+    syncAndroidEditor();
+  });
   field.addEventListener('compositionend', () => {
     composing = false;
+    syncAndroidEditor();
     clearTimeout(compositionTimer);
     compositionTimer = setTimeout(commit, 0);
   });
