@@ -127,7 +127,16 @@ public class DashboardTest {
                     document.querySelector('#stage').hidden = false;
                     const editor = document.querySelector('#ime');
                     editor.hidden = false;
+                    editor.value = String.fromCharCode(8203, 8203);
                     editor.focus();
+                    editor.setSelectionRange(1, 1);
+                    window.editRequests = [];
+                    window.editEvents = [];
+                    for (const type of ['beforeinput','input','keydown'])
+                        editor.addEventListener(type, e => {
+                            editEvents.push([type,e.inputType || e.key,e.cancelable]);
+                            if (type === 'input') editRequests.push(e.inputType);
+                        });
                     ViewerScreen.keyboard(true);
                     return document.activeElement === editor;
                 })()
@@ -144,22 +153,6 @@ public class DashboardTest {
             }
             // Exercise the same InputConnection method that Android keyboards use
             // when repeating deletion, including the forward-delete direction.
-            evaluate(web, """
-                import('/input.mjs').then(({bindRemoteEditor}) => {
-                    const field = document.createElement('textarea');
-                    document.querySelector('#ime').replaceWith(field);
-                    field.id = 'ime';
-                    window.editRequests = [];
-                    window.editEvents = [];
-                    for (const type of ['beforeinput','input','keydown'])
-                        field.addEventListener(type, e => editEvents.push([type,e.inputType || e.key,e.cancelable]));
-                    bindRemoteEditor(field, {onKey: key => editRequests.push(key), onText() {}, onEscape() {}}).reset();
-                    field.focus();
-                })
-                """);
-            deadline = SystemClock.elapsedRealtime() + 3000;
-            while (!"true".equals(evaluate(web, "Array.isArray(window.editRequests) && document.activeElement.id === 'ime'")) &&
-                    SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(40);
             AtomicReference<android.view.inputmethod.InputConnection> connection = new AtomicReference<>();
             test.runOnMainSync(() -> connection.set(web.onCreateInputConnection(new android.view.inputmethod.EditorInfo())));
             assertNotNull(connection.get());
@@ -180,7 +173,9 @@ public class DashboardTest {
                 assertEquals(evaluate(web, "[editEvents,editRequests,document.activeElement.value.length,document.activeElement.selectionStart]"),
                         expectedCount, evaluate(web, "editRequests.length"));
             }
-            assertEquals("true", evaluate(web, "editRequests.every((v,i) => v === (i < 3 ? 'Backspace' : 'Delete'))"));
+            assertEquals("true", evaluate(web, "editRequests.every((v,i) => v === (i < 3 ? 'deleteContentBackward' : 'deleteContentForward'))"));
+            assertEquals("true", evaluate(web,
+                    "document.activeElement.value === String.fromCharCode(8203,8203) && document.activeElement.selectionStart === 1"));
             String sample = "中文\n平板";
             test.runOnMainSync(() -> home.getSystemService(ClipboardManager.class)
                     .setPrimaryClip(ClipData.newPlainText("test", sample)));
