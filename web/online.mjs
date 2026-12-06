@@ -17,8 +17,9 @@ import {
   resumeAnswer,
 } from "./pairing.mjs";
 import { devices } from "./devices.mjs";
-import { attachInput, paceInput, pictureBounds } from "./input.mjs";
+import { attachInput, paceInput } from "./input.mjs";
 import { DEFAULT_RELAY, Relay, parseInvite } from "./relay.mjs";
+import { floatingTools } from "./viewer-tools.mjs";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.hash.slice(1));
 const suppliedToken = params.get("host");
@@ -38,6 +39,7 @@ if (token) $("lan").href = "/#host=" + encodeURIComponent(token);
 $("relay").value = localStorage.getItem("rc-relay") || DEFAULT_RELAY;
 const canvas = $("picture"),
   ctx = canvas.getContext("2d");
+const closeTools = floatingTools($("viewer-tools-space"), $("viewer-tools-toggle"), $("viewer-tools"));
 let hostSession = null;
 let viewerSession = null;
 let hostRetry = null;
@@ -397,6 +399,7 @@ function closeSession(s, message) {
       hostRetry = setTimeout(standby, delay);
     }
   } else {
+    closeTools();
     keyboard(false);
     $("paste-dialog").close();
     $("paste-button").hidden = $("copy-button").hidden = $("save-copy").hidden = true;
@@ -1536,12 +1539,6 @@ function receiveVideo(s, p, bytes) {
 const viewport = $("screen-viewport");
 const navigatorButton = $("pan-view");
 function updateNavigator() {
-  // In portrait, a landscape desktop's title bar may be halfway down the phone.
-  const bounds = pictureBounds(canvas);
-  const rail = document.querySelector(".viewer-bar");
-  const titleBottom = bounds && bounds.left + bounds.width > rail.getBoundingClientRect().left
-    ? Math.ceil(bounds.top + Math.max(16, 48 * bounds.width / canvas.width)) : 0;
-  rail.style.setProperty("--remote-title-bottom", titleBottom + "px");
   const { clientWidth: w, clientHeight: h, scrollWidth: fullW, scrollHeight: fullH } = viewport;
   navigatorButton.hidden = !viewport.classList.contains("native") || !w || !h ||
     (fullW <= w && fullH <= h);

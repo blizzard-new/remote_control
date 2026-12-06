@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Insets;
+import android.graphics.Point;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
@@ -13,6 +14,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.WebView;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.UiDevice;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -43,6 +45,57 @@ public class DashboardTest {
         }));
         assertTrue(done.await(4, TimeUnit.SECONDS));
         return value.get();
+    }
+
+    private Point toolCenter(WebView web) throws Exception {
+        org.json.JSONArray coords = new org.json.JSONArray(evaluate(web, """
+            (() => {
+                const b = document.querySelector('#viewer-tools-toggle').getBoundingClientRect();
+                return [(b.x + b.width / 2) / innerWidth, (b.y + b.height / 2) / innerHeight];
+            })()
+            """));
+        double x = coords.getDouble(0), y = coords.getDouble(1);
+        Point point = new Point();
+        test.runOnMainSync(() -> {
+            int[] origin = new int[2];
+            web.getLocationOnScreen(origin);
+            point.set(origin[0] + (int)(x * web.getWidth()), origin[1] + (int)(y * web.getHeight()));
+        });
+        return point;
+    }
+
+    @Test public void floatingRemoteToolsOpenAfterTouchDrag() throws Exception {
+        Context context = test.getTargetContext();
+        Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
+        DesktopViewerActivity home = (DesktopViewerActivity) test.startActivitySync(intent);
+        try {
+            WebView web = findWebView(home.findViewById(android.R.id.content));
+            long deadline = SystemClock.elapsedRealtime() + 12000;
+            while (!"true".equals(evaluate(web, "document.querySelector('#self-name')?.textContent === PhoneDevices.name()"))
+                    && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+            evaluate(web, "document.querySelector('#stage').hidden = false");
+            String collapsed = "document.querySelector('#viewer-tools').hidden";
+            assertEquals("true", evaluate(web, collapsed));
+            UiDevice device = UiDevice.getInstance(test);
+            Point start = toolCenter(web);
+            int destinationX = device.getDisplayWidth() / 4;
+            int destinationY = device.getDisplayHeight() * 2 / 3;
+            assertTrue(device.swipe(start.x, start.y, destinationX, destinationY, 20));
+            device.waitForIdle();
+            Point moved = toolCenter(web);
+            assertTrue(Math.abs(moved.x - destinationX) < 12 && Math.abs(moved.y - destinationY) < 12);
+            assertEquals("true", evaluate(web, collapsed));
+            assertTrue(device.click(moved.x, moved.y));
+            device.waitForIdle();
+            assertEquals("false", evaluate(web, collapsed));
+            assertTrue(device.click(moved.x, moved.y));
+            device.waitForIdle();
+            assertEquals("true", evaluate(web, collapsed));
+            evaluate(web, "localStorage.removeItem('rc-floating-tools-position')");
+        } finally {
+            test.runOnMainSync(home::finish);
+        }
     }
 
     @Test public void focusedRemoteEditorShowsSoftwareKeyboardAndReadsExplicitPaste() throws Exception {

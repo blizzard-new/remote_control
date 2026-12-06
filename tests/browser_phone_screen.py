@@ -120,6 +120,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
             await viewer.locator("#remembered button").filter(has_text="Lab Windows").click()
             await viewer.locator("#action-connect").click()
             await viewer.wait_for_function("() => document.querySelector('#picture').width === 320")
+            await viewer.locator("#viewer-tools-toggle").click()
             await viewer.locator("#switch-host").select_option(label="Lab Ubuntu · Linux")
             await viewer.wait_for_function("() => document.querySelector('#picture').width === 384")
             await expect(hosts[0].locator("#connected-count")).to_have_text("0")
@@ -328,19 +329,29 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 picture = phone.locator("#picture")
                 await expect(button).to_have_text("螢幕 1 / 2")
                 await phone.wait_for_function("() => document.querySelector('#picture').width === 640")
+                handle = phone.locator("#viewer-tools-toggle")
+                await handle.focus()
+                await handle.press("Enter")
+                await expect(handle).to_have_attribute("aria-expanded", "true")
+                await handle.press("Escape")
+                await expect(handle).to_have_attribute("aria-expanded", "false")
                 for width, height in [(1280, 720), (360, 640), (320, 460), (800, 360), (640, 240)]:
                     await phone.set_viewport_size({"width": width, "height": height})
+                    await handle.click()
                     await phone.locator("#video-menu summary").click()
-                    panel = await phone.locator(".video-options").bounding_box()
-                    rail = await phone.locator(".viewer-bar").bounding_box()
-                    self.assertGreaterEqual(panel["x"], 0)
-                    self.assertGreaterEqual(panel["y"], 0)
-                    self.assertLessEqual(panel["x"] + panel["width"], rail["x"])
-                    self.assertLessEqual(panel["y"] + panel["height"], height)
-                    self.assertGreaterEqual(rail["y"], 39)
-                    self.assertTrue(await phone.evaluate(
-                        "() => document.elementFromPoint(innerWidth-15, 15).id === 'picture'"))
-                    await phone.locator("#video-menu summary").click()
+                    menu = phone.locator("#viewer-tools")
+                    rail = await menu.bounding_box()
+                    self.assertGreaterEqual(rail["x"], 0)
+                    self.assertGreaterEqual(rail["y"], 0)
+                    self.assertLessEqual(rail["x"] + rail["width"], width)
+                    self.assertLessEqual(rail["y"] + rail["height"], height)
+                    await phone.locator("#fps").scroll_into_view_if_needed()
+                    self.assertTrue(await phone.locator("#fps").evaluate("""field => {
+                        const r = field.getBoundingClientRect();
+                        return document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === field;
+                    }"""))
+                    await handle.click()
+                    await expect(menu).to_be_hidden()
                     self.assertTrue(await phone.evaluate("""async () => {
                         const {pictureBounds} = await import('/input.mjs');
                         const canvas = document.querySelector('#picture');
@@ -349,6 +360,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                             document.elementFromPoint(r.left + r.width - offset, r.top + 8) === canvas);
                     }"""))
                 await phone.set_viewport_size({"width": 360, "height": 420})
+                await handle.click()
                 await phone.locator("#video-menu summary").click()
                 await phone.locator("#view-scale").select_option("native")
                 await phone.locator("#video-menu summary").click()
@@ -364,6 +376,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(event["y"], 0.5, places=2)
                 await pan.press("ArrowRight")
                 await phone.wait_for_function("() => document.querySelector('#screen-viewport').scrollLeft > 0")
+                await handle.click()
                 await phone.locator("#video-menu summary").click()
                 await phone.locator("#view-scale").select_option("fit")
                 await phone.locator("#video-menu summary").click()
@@ -383,6 +396,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(event["monitor"], "hdmi")
                 menu = phone.locator("#screenshot-menu summary")
                 notice = phone.locator("#screenshot-status")
+                await handle.click()
                 await menu.click()
                 await phone.locator("#save-screenshot").click()
                 await expect(notice).to_contain_text("Uniway_screenshot.png")
@@ -475,6 +489,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                         while event["kind"] != "button":
                             event = await phone.events.get()
                         self.assertEqual(event["down"], down)
+                await laptop.locator("#viewer-tools-toggle").click()
                 await laptop.locator("#leave").click()
                 await expect(laptop.locator("#connected-count")).to_have_text("1")
                 await expect(handset.locator("#stage")).to_be_visible()
@@ -491,6 +506,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.TimeoutError):
                     await asyncio.wait_for(phone.events.get(), 0.25)
                 phone.capabilities["control"] = True
+                await laptop.locator("#viewer-tools-toggle").click()
                 await laptop.locator("#ask-control").click()
                 await visible_phone(laptop)
                 await expect(laptop.locator("#view-mode")).to_be_hidden()
@@ -543,6 +559,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 await phone.locator("#remembered button").first.click()
                 await phone.locator("#action-view").click()
                 await phone.wait_for_function("() => document.querySelector('#picture').width === 2560", timeout=30000)
+                await phone.locator("#viewer-tools-toggle").click()
                 await phone.locator("#video-menu summary").click()
                 await expect(phone.locator("#stats")).to_contain_text("2560 × 1440")
                 read = """() => {

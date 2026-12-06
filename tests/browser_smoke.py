@@ -283,6 +283,25 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     if received["kind"] == "text": break
                 self.assertEqual(received["text"],"你好")
                 await viewer.keyboard.press("Escape")
+                handle = viewer.locator("#viewer-tools-toggle")
+                await expect(handle).to_have_attribute("aria-expanded", "false")
+                await expect(viewer.locator("#viewer-tools")).to_be_hidden()
+                rect = await handle.bounding_box()
+                pointer = await viewer.context.new_cdp_session(viewer)
+                for kind, points in [
+                    ("touchStart", [{"x": rect["x"] + 22, "y": rect["y"] + 22}]),
+                    ("touchMove", [{"x": 16, "y": 795}]), ("touchEnd", []),
+                ]:
+                    await pointer.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+                await pointer.detach()
+                await expect(handle).to_have_attribute("aria-expanded", "false")
+                moved = await handle.bounding_box()
+                self.assertLess(moved["x"], 16)
+                self.assertGreater(moved["y"], 740)
+                await handle.tap()
+                await expect(viewer.locator("#viewer-tools")).to_be_visible()
+                tools = await viewer.locator("#viewer-tools").bounding_box()
+                self.assertLessEqual(tools["y"] + tools["height"], moved["y"])
                 await viewer.locator("#keyboard-button").click()
                 await expect(viewer.locator("#ime")).to_be_focused()
                 await viewer.keyboard.press("Escape")
@@ -311,6 +330,7 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 await viewer.wait_for_function("async text => await navigator.clipboard.readText() === text",
                                                arg=clip["selected"])
                 await viewer.evaluate("delete window.ViewerScreen")
+                await handle.tap()
                 await viewer.locator("#video-menu summary").click()
                 await viewer.locator("#quality").select_option("1280")
                 await viewer.locator("#fps").select_option("60")
@@ -372,6 +392,9 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 await expect(viewer.locator("#stage")).to_be_visible()
                 # Retyping today's PIN must recover the original grant, even after a
                 # restart. Temporarily unavailable macOS input must not prompt again.
+                await expect(handle).to_have_attribute("aria-expanded", "false")
+                self.assertEqual(await handle.bounding_box(), moved)
+                await handle.click()
                 await viewer.locator("#leave").click()
                 await expect(host.locator("#connected-count")).to_have_text("0")
                 desktop.capabilities = {**desktop.capabilities, "control": False, "controlHint": "請開啟輔助使用"}
@@ -397,6 +420,7 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 await viewer.get_by_role("button",name="允許觀看").click()
                 await expect(host.locator("#stage")).to_be_visible()
                 await expect(host.locator("#view-mode")).to_be_visible()
+                await host.locator("#viewer-tools-toggle").click()
                 await host.locator("#leave").click()
                 await expect(viewer.locator("#connected-count")).to_have_text("0")
                 other.capabilities = {**other.capabilities, "control": False, "controlHint": "請允許輔助使用"}

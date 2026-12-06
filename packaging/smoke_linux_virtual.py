@@ -61,6 +61,7 @@ async def main():
                 return c.getContext('2d').getImageData(150, 100, 1, 1).data[3] === 255;
             }""", timeout=45000)
             await expect(page.locator("#view-mode")).to_be_hidden()
+            await page.locator("#viewer-tools-toggle").click()
             await page.locator("#leave").click()
             print("Paired controller received the packaged Ubuntu virtual desktop at 1920 × 1080.")
         finally:

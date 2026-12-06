@@ -100,8 +100,10 @@ async def smoke(executable):
             await window_is(False)
             assert proc.poll() is None
             await expect(phone.locator("#stage")).to_be_visible()
+            await phone.locator("#viewer-tools-toggle").click()
             await phone.locator("#leave").click()
             await connect()
+            await phone.locator("#viewer-tools-toggle").click()
             await phone.locator("#leave").click()
             print("The hidden dashboard accepted a fresh trusted connection.", flush=True)
 
