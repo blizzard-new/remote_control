@@ -145,16 +145,21 @@ public class DashboardTest {
             // Exercise the same InputConnection method that Android keyboards use
             // when repeating deletion, including the forward-delete direction.
             evaluate(web, """
-                (() => {
-                    const field = document.querySelector('#ime');
-                    field.value = '\u200b\u200b';
-                    field.setSelectionRange(1,1);
+                import('/input.mjs').then(({bindRemoteEditor}) => {
+                    const field = document.createElement('textarea');
+                    document.querySelector('#ime').replaceWith(field);
+                    field.id = 'ime';
                     window.editRequests = [];
-                    field.addEventListener('beforeinput', e => {
-                        if (e.inputType.startsWith('delete')) editRequests.push(e.inputType);
-                    });
-                })()
+                    window.editEvents = [];
+                    for (const type of ['beforeinput','input','keydown'])
+                        field.addEventListener(type, e => editEvents.push([type,e.inputType || e.key,e.cancelable]));
+                    bindRemoteEditor(field, {onKey: key => editRequests.push(key), onText() {}, onEscape() {}}).reset();
+                    field.focus();
+                })
                 """);
+            deadline = SystemClock.elapsedRealtime() + 3000;
+            while (!"true".equals(evaluate(web, "Array.isArray(window.editRequests) && document.activeElement.id === 'ime'")) &&
+                    SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(40);
             AtomicReference<android.view.inputmethod.InputConnection> connection = new AtomicReference<>();
             test.runOnMainSync(() -> connection.set(web.onCreateInputConnection(new android.view.inputmethod.EditorInfo())));
             assertNotNull(connection.get());
@@ -172,9 +177,10 @@ public class DashboardTest {
                 String expectedCount = String.valueOf(i + 1);
                 while (!expectedCount.equals(evaluate(web, "editRequests.length")) &&
                        SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(40);
-                assertEquals(expectedCount, evaluate(web, "editRequests.length"));
+                assertEquals(evaluate(web, "[editEvents,editRequests,document.activeElement.value.length,document.activeElement.selectionStart]"),
+                        expectedCount, evaluate(web, "editRequests.length"));
             }
-            assertEquals("true", evaluate(web, "editRequests.every((v,i) => v === (i < 3 ? 'deleteContentBackward' : 'deleteContentForward'))"));
+            assertEquals("true", evaluate(web, "editRequests.every((v,i) => v === (i < 3 ? 'Backspace' : 'Delete'))"));
             String sample = "中文\n平板";
             test.runOnMainSync(() -> home.getSystemService(ClipboardManager.class)
                     .setPrimaryClip(ClipData.newPlainText("test", sample)));
