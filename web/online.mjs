@@ -18,7 +18,7 @@ import {
   resumeAnswer,
 } from "./pairing.mjs";
 import { devices } from "./devices.mjs";
-import { attachInput, paceInput, tapKey } from "./input.mjs";
+import { attachInput, bindRemoteEditor, paceInput, tapKey } from "./input.mjs";
 import { DEFAULT_RELAY, Relay, parseInvite } from "./relay.mjs";
 import { floatingTools } from "./viewer-tools.mjs";
 const $ = (id) => document.getElementById(id);
@@ -2110,91 +2110,40 @@ window.addEventListener("pagehide", () => {
   }
 });
 
-const ime = $("ime"),
-  anchor = "\u200b";
-let composing = false;
+const ime = $("ime");
+const remoteEditor = bindRemoteEditor(ime, {
+  onKey(code) {
+    if (viewerSession?.sendInput) tapKey(viewerSession.sendInput, code);
+  },
+  onText(text, pasted) {
+    if (viewerSession?.canPaste && (pasted || /[\r\n\t]/.test(text))) {
+      pasteText(viewerSession, text);
+      return;
+    }
+    const letters = Array.from(text.replace(/[\x00-\x1f]/g, ""));
+    while (letters.length)
+      viewerSession?.sendInput?.({ kind: "text", text: letters.splice(0, 120).join("") });
+  },
+  onEscape() {
+    if (viewerSession) viewerSession.tap = null;
+    keyboard(false);
+  },
+});
 function keyboard(on) {
   if (on && viewerSession?.sendInput) {
     if (ime.hidden) {
       ime.hidden = false;
-      resetEditor();
+      remoteEditor.reset();
     }
     ime.focus({ preventScroll: true });
     window.ViewerScreen?.keyboard(true);
   } else if (!ime.hidden) {
     ime.hidden = true;
-    composing = false;
-    ime.value = "";
+    remoteEditor.clear();
     window.ViewerScreen?.keyboard(false);
     canvas.focus({ preventScroll: true });
   }
 }
-function resetEditor() {
-  // Keep one deletable character on either side of the IME cursor.
-  ime.value = anchor + anchor;
-  ime.setSelectionRange(1, 1);
-}
-function special(code) {
-  if (viewerSession?.sendInput) tapKey(viewerSession.sendInput, code);
-}
-function commitIME() {
-  if (composing || ime.hidden) return;
-  const text = ime.value.replace(/^\u200b/, "").replace(/\u200b$/, "");
-  if (viewerSession?.canPaste && /[\r\n\t]/.test(text)) pasteText(viewerSession, text);
-  else {
-    const letters = Array.from(text.replace(/[\x00-\x1f]/g, ""));
-    while (letters.length)
-      viewerSession?.sendInput?.({
-        kind: "text",
-        text: letters.splice(0, 120).join(""),
-      });
-  }
-  resetEditor();
-}
-const editKeys = new Map([
-  ["deleteContentBackward", "Backspace"], ["deleteContentForward", "Delete"],
-  ["insertParagraph", "Enter"], ["insertLineBreak", "Enter"],
-]);
-ime.addEventListener("compositionstart", () => {
-  composing = true;
-});
-ime.addEventListener("compositionend", () => {
-  composing = false;
-  setTimeout(commitIME, 0);
-});
-ime.oninput = (e) => {
-  if (composing || e.isComposing || ime.hidden) return;
-  const key = editKeys.get(e.inputType);
-  if (key || (!e.inputType && (ime.value === anchor || !ime.value))) {
-    special(key || "Backspace");
-    resetEditor();
-    return;
-  }
-  if (e.inputType === "insertFromPaste" && viewerSession?.canPaste) {
-    const text = ime.value.replace(/^\u200b/, "").replace(/\u200b$/, "");
-    resetEditor();
-    pasteText(viewerSession, text);
-  } else commitIME();
-};
-ime.onkeydown = (e) => {
-  if (e.isComposing || composing) return;
-  if (e.key === "Escape") {
-    e.preventDefault();
-    viewerSession.tap = null;
-    keyboard(false);
-  }
-  if (["Enter", "Tab", "Backspace", "Delete"].includes(e.key)) {
-    e.preventDefault();
-    special(e.key);
-  }
-};
-ime.onbeforeinput = (e) => {
-  const key = editKeys.get(e.inputType);
-  if (key && !composing && !e.isComposing && e.cancelable) {
-    e.preventDefault();
-    special(key);
-  }
-};
 $("keyboard-button").onclick = () => {
   if (!viewerSession?.hasPicture || viewerSession.switchingScreen) return;
   viewerSession.tap = null;

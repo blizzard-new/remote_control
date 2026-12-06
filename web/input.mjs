@@ -72,6 +72,65 @@ export function tapKey(send, code) {
   send({ kind: 'key', code, down: false });
 }
 
+// A remote editor needs a local caret even when the remote text is unknown.
+// Let native IME deletes edit this buffer before replenishing it; cancelling
+// beforeinput can leave Android's InputConnection believing the buffer is empty.
+export function bindRemoteEditor(field, {onKey, onText, onEscape}) {
+  const anchor = "\u200b";
+  let composing = false, compositionTimer;
+  function reset() {
+    field.value = anchor + anchor;
+    field.setSelectionRange(1, 1);
+  }
+  function commit(pasted = false) {
+    if (composing || field.hidden) return;
+    const text = field.value.replace(/^\u200b/, "").replace(/\u200b$/, "");
+    if (text) onText(text, pasted);
+    reset();
+  }
+  field.addEventListener('compositionstart', () => { composing = true; });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    clearTimeout(compositionTimer);
+    compositionTimer = setTimeout(commit, 0);
+  });
+  field.addEventListener('keydown', e => {
+    if (e.isComposing || composing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onEscape();
+    } else if (['Enter', 'Tab', 'Backspace', 'Delete'].includes(e.key)) {
+      e.preventDefault();
+      onKey(e.key);
+    }
+  });
+  field.addEventListener('beforeinput', e => {
+    if (!composing && !e.isComposing && e.cancelable &&
+        (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak')) {
+      e.preventDefault();
+      onKey('Enter');
+    }
+  });
+  field.addEventListener('input', e => {
+    if (composing || e.isComposing || field.hidden) return;
+    if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward' ||
+        (!e.inputType && field.value.length < 2 && !field.value.replace(anchor, ''))) {
+      onKey(e.inputType === 'deleteContentForward' ? 'Delete' : 'Backspace');
+    } else if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
+      onKey('Enter');
+    } else {
+      commit(e.inputType === 'insertFromPaste');
+      return;
+    }
+    reset();
+  });
+  return {reset, clear() {
+    clearTimeout(compositionTimer);
+    composing = false;
+    field.value = '';
+  }};
+}
+
 export function attachInput(video, send, {detectText = false, repeatDelete = true} = {}) {
   const doc = video.ownerDocument;
   const win = doc.defaultView;
