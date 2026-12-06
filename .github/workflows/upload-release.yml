@@ -1,0 +1,59 @@
+name: Attach verified 0.5.13 downloads
+
+on:
+  push:
+    branches: [release-assets/v0.5.13]
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/release-assets/v0.5.13'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_ID: '47635370312'
+      SOURCE_SHA: 620e9cdc1e0eff3d7901eaddeb6eadd8b496e787
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check build and draft target
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha'
+          while true; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID/jobs?per_page=100" > build-jobs.json
+            required='["Desktop (windows-latest)", "Desktop (macos-15)", "Desktop (macos-15-intel)", "Desktop (ubuntu-22.04)", "Android APK and screen capture", "Control Android and verify video on Windows", "Control Android and verify video on Darwin"]'
+            if jq -e --argjson required "$required" '$required - [.jobs[] | select(.conclusion == "success") | .name] == []' build-jobs.json; then
+              break
+            fi
+            if jq -e --argjson required "$required" '[.jobs[] | select(.name as $name | $required | index($name)) | select(.status == "completed" and .conclusion != "success")] | length > 0' build-jobs.json; then
+              exit 1
+            fi
+            sleep 15
+          done
+          gh release view v0.5.13 --json isDraft,targetCommitish | jq -e --arg sha "$SOURCE_SHA" '.isDraft and .targetCommitish == $sha'
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47635370312
+          github-token: ${{ github.token }}
+          path: build-artifacts
+      - name: Assemble and checksum downloads
+        run: |
+          mkdir downloads
+          cp build-artifacts/Windows-desktop-host/RemoteControlHost.exe downloads/RemoteControl-Windows-x64.exe
+          cp build-artifacts/Mac-host-macos-15/RemoteControl-macOS-arm64.zip downloads/
+          cp build-artifacts/Mac-host-macos-15-intel/RemoteControl-macOS-x86_64.zip downloads/
+          cp build-artifacts/Windows-desktop-host/RemoteControl-Setup-Windows-x64.exe downloads/
+          cp build-artifacts/Mac-host-macos-15/RemoteControl-macOS-arm64.pkg downloads/
+          cp build-artifacts/Mac-host-macos-15-intel/RemoteControl-macOS-x86_64.pkg downloads/
+          cp build-artifacts/Linux-desktop-host/RemoteControl-Linux-amd64.deb downloads/
+          cp packaging/release/RemoteControl-Android.apk downloads/
+          cd downloads
+          gh release download v0.5.12 -p RemoteControl-Server-Windows.zip
+          sha256sum --check <<'SUMS'
+          0b63b73e913c78f3db998ed01d2002c4b088f3563e9d9903c0c6389419cb9aae  RemoteControl-Android.apk
+          8eb76853034c37604f13d8ae9fc657de4503be1c5f365cb954554c5c5ac22c2d  RemoteControl-Server-Windows.zip
+          SUMS
+          sha256sum RemoteControl* > SHA256SUMS.txt
+          gh release upload v0.5.13 --clobber RemoteControl* SHA256SUMS.txt
