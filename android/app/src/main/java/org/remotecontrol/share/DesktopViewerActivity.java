@@ -166,6 +166,21 @@ public class DesktopViewerActivity extends Activity {
                         }
                     });
                 }
+                @JavascriptInterface public void writeRemoteClipboard(int request, String text) {
+                    runOnUiThread(() -> {
+                        if (viewer != view || !immersive) return;
+                        boolean stored = false;
+                        if (view.hasWindowFocus() && text != null && !text.isEmpty() && text.length() <= 16384
+                                && text.codePointCount(0, text.length()) <= 8192) {
+                            try {
+                                getSystemService(ClipboardManager.class).setPrimaryClip(
+                                        ClipData.newPlainText("Uniway Remote", text));
+                                stored = true;
+                            } catch (SecurityException ignored) { /* The viewer offers a manual retry. */ }
+                        }
+                        view.evaluateJavascript("window.remoteCopyStored?.(" + request + "," + stored + ")", null);
+                    });
+                }
                 @JavascriptInterface public void pasteFromClipboard(int request) {
                     runOnUiThread(() -> {
                         if (viewer != view || !immersive || !view.hasWindowFocus()) return;

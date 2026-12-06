@@ -33,7 +33,7 @@
         </nav>
         <div class="rail-bottom">
           <i data-i="shield-check"></i
-          ><span>Uniway Remote<small>版本 0.5.14</small></span>
+          ><span>Uniway Remote<small>版本 0.5.15</small></span>
         </div>
       </aside>
       <header class="top">
@@ -227,6 +227,11 @@ uniway-remote-headless enable</pre>
         <button id="paste-cancel">取消</button>
         <button id="paste-send">貼到電腦</button>
       </dialog>
+      <dialog id="copy-dialog">
+        <label for="copy-text">複製到本機剪貼簿</label>
+        <textarea id="copy-text" rows="4" readonly></textarea>
+        <button id="copy-close">完成</button>
+      </dialog>
       <div class="viewer-notes">
         <span id="view-mode" hidden>僅供觀看</span>
         <span id="save-warning" role="status" hidden></span>
@@ -238,6 +243,8 @@ uniway-remote-headless enable</pre>
         <button id="keyboard-button" hidden aria-label="手機鍵盤">
           <i data-i="keyboard"></i>
         </button>
+        <button id="copy-button" hidden aria-label="複製遠端選取的文字">複製</button>
+        <button id="save-copy" hidden>存到本機</button>
         <button id="paste-button" hidden aria-label="貼上本機剪貼簿文字">貼上</button>
         <details id="screenshot-menu" hidden>
           <summary aria-label="在 Windows 截圖">截圖</summary>

@@ -281,6 +281,14 @@ class MacBackend:
             self.quartz.mouse(release, position, cg_button, self._flags(self._keys), self._buttons[button])
             del self._buttons[button]
 
+    def clipboard_revision(self):
+        from AppKit import NSPasteboard
+        return NSPasteboard.generalPasteboard().changeCount()
+
+    def clipboard_text(self):
+        from AppKit import NSPasteboard, NSPasteboardTypeString
+        return NSPasteboard.generalPasteboard().stringForType_(NSPasteboardTypeString)
+
     def copy_text(self, text):
         try:
             subprocess.run(["/usr/bin/pbcopy"], input=text.encode(), check=True, timeout=2,

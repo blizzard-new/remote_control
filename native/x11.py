@@ -176,6 +176,35 @@ class X11Backend:
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError("Linux 無法輸入文字，請確認已安裝 xclip 和 xdotool。") from exc
 
+    def clipboard_revision(self):
+        # XFixes also notifies when the same window copies a second selection.
+        if not hasattr(self, "_clipboard_event"):
+            fixes = C.CDLL("libXfixes.so.3")
+            _bind(fixes, "XFixesSelectSelectionInput", None, _DISPLAY, _ULONG, _ULONG, _ULONG)
+            _bind(self.x, "XInternAtom", _ULONG, _DISPLAY, C.c_char_p, _INT)
+            _bind(self.x, "XCheckTypedEvent", _INT, _DISPLAY, _INT, C.c_void_p)
+            opcode, event, error = _INT(), _INT(), _INT()
+            if not self.x.XQueryExtension(self.display, b"XFIXES", C.byref(opcode), C.byref(event), C.byref(error)):
+                raise RuntimeError("此 X11 桌面缺少 XFixes。")
+            atom = self.x.XInternAtom(self.display, b"CLIPBOARD", False)
+            fixes.XFixesSelectSelectionInput(self.display, self.root, atom, 1)
+            self.x.XFlush(self.display)
+            self._clipboard_event = event.value
+            self._clipboard_revision = 0
+        storage = (C.c_long * 24)()  # XEvent has room for 24 native longs
+        while self.x.XCheckTypedEvent(self.display, self._clipboard_event, C.byref(storage)):
+            self._clipboard_revision += 1
+        return self._clipboard_revision
+
+    def clipboard_text(self):
+        try:
+            result = subprocess.run(["xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING"],
+                                    env=desktop_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    check=True, timeout=1)
+            return result.stdout.decode("utf-8")
+        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+            raise RuntimeError("X11 剪貼簿目前沒有可讀取的文字。") from exc
+
     def copy_text(self, text):
         self._text_command(["xclip", "-selection", "clipboard", "-in", "-target", "UTF8_STRING"], text)
 

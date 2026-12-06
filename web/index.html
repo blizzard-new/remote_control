@@ -51,10 +51,12 @@
           <span id="video-stats" class="mono"></span>
           <div class="actions">
             <button id="sound" class="secondary" type="button" aria-pressed="false" hidden>開啟聲音</button>
+            <button id="copy-selection" class="secondary" type="button" hidden>複製遠端文字</button>
             <button id="request-privacy" class="secondary" type="button" hidden>請求隱私模式</button>
             <button id="fullscreen" class="secondary" type="button">全螢幕</button>
           </div>
         </div>
+        <textarea id="copied-text" aria-label="選取並複製到本機" readonly hidden></textarea>
         <p id="input-hint" class="muted" hidden>點選畫面後可使用鍵盤與觸控板。觸控螢幕可單指拖曳或雙指捲動。按 Shift + Esc 可將鍵盤焦點移出遠端畫面。</p>
       </div>
     </section>

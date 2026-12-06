@@ -214,7 +214,16 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
             async def stop(self): pass
 
         screen = Display()
-        desktop.capabilities = {**desktop.capabilities, "keyboard": True, "paste": True}
+        desktop.capabilities = {**desktop.capabilities, "keyboard": True, "paste": True, "copy": True}
+        clip = {"revision": 0, "text": "", "selected": "", "menu": False}
+        desktop.clipboard_revision = lambda: clip["revision"]
+        desktop.clipboard_text = lambda: clip["text"]
+        record = desktop.apply
+        def apply(event):
+            record(event)
+            if event["kind"] == "copy" or (clip["menu"] and event["kind"] == "button" and event["button"] == 0 and event["down"]):
+                clip.update(revision=clip["revision"] + 1, text=clip["selected"], menu=False)
+        desktop.apply = apply
         probes = iter([False, True])
         desktop.editable_focus = lambda: next(probes, False)
         other = RecordingDesktop()
@@ -286,6 +295,22 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     if pasted["kind"] == "paste": break
                 self.assertEqual(pasted["text"], copied)
                 await expect(viewer.locator("#screenshot-status")).to_contain_text("已將文字送到電腦")
+                # Exercise the Android shortcut path with the browser's actual system clipboard.
+                await viewer.evaluate("window.ViewerScreen = {setActive() {}, keyboard() {}}")
+                clip["selected"] = "電腦上選取的文字\n📋"
+                await viewer.locator("#picture").focus()
+                await viewer.keyboard.press("Control+c")
+                await viewer.keyboard.press("Control+v")
+                async with asyncio.timeout(5):
+                    while (await desktop.events.get())["kind"] != "paste-remote": pass
+                await viewer.wait_for_function("async text => await navigator.clipboard.readText() === text",
+                                               arg=clip["selected"])
+                await viewer.locator("#picture").click(button="right")
+                clip.update(selected="遠端選單的複製", menu=True)
+                await viewer.locator("#picture").click()
+                await viewer.wait_for_function("async text => await navigator.clipboard.readText() === text",
+                                               arg=clip["selected"])
+                await viewer.evaluate("delete window.ViewerScreen")
                 await viewer.locator("#video-menu summary").click()
                 await viewer.locator("#quality").select_option("1280")
                 await viewer.locator("#fps").select_option("60")

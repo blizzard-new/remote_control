@@ -21,6 +21,7 @@ let privacyRequested = false;
 let privacyTimer;
 let monitorTimer;
 let displayRequest = 0;
+let copySerial = 0;
 
 function status(message, live = false) {
   el("status").textContent = message;
@@ -190,6 +191,8 @@ function reset(message = "") {
   el("code").disabled = el("name").disabled = false;
   el("allow-control").checked = el("allow-privacy").checked = false;
   el("invite-code").value = "";
+  el("copy-selection").hidden = el("copied-text").hidden = true;
+  el("copied-text").value = "";
   el("input-hint").hidden = el("request-privacy").hidden = true;
   el("video-wait").hidden = false;
   el("video-stats").textContent = "";
@@ -304,7 +307,7 @@ function wireChannel(entry, channel) {
   channel.onopen = () => {
     if (entries.get(entry.id) !== entry) return;
     if (isHost) {
-      transmit({ kind: "privacyState", supported: Boolean(entry.allowPrivacy), enabled: privacy });
+      transmit({ kind: "privacyState", copy: capabilities.copy === true, supported: Boolean(entry.allowPrivacy), enabled: privacy });
       renderHost();
     } else {
       // Coalesce high-polling mice and high-resolution touchpads without
@@ -316,7 +319,17 @@ function wireChannel(entry, channel) {
         if (queued) transmit(queued);
         queued = null;
       }
+      entry.copyContext = ++copySerial;
+      entry.copySelection = () => {
+        if (!entry.canCopy) return;
+        flush();
+        entry.copyContext = ++copySerial;
+        transmit({kind: "copy", copyContext: entry.copyContext, copySerial: entry.copyContext});
+        el("screen").focus({preventScroll: true});
+      };
       const detach = attachInput(el("screen"), (event) => {
+        if (entry.canCopy && event.kind === "button" && event.down && (event.button === 0 || event.button === 2))
+          event = {...event, copyContext: entry.copyContext};
         const continuous = event.kind === "move" || event.kind === "wheel";
         if (!continuous || queued?.kind !== event.kind) flush();
         if (!continuous) { transmit(event); return; }
@@ -340,7 +353,7 @@ function wireChannel(entry, channel) {
     if (!isHost) reset("操作通道已關閉。");
   };
   channel.onmessage = ({ data }) => {
-    if (entries.get(entry.id) !== entry || typeof data !== "string" || data.length > 2048) return;
+    if (entries.get(entry.id) !== entry || typeof data !== "string" || data.length > (isHost ? 2048 : 96000)) return;
     let event;
     try { event = JSON.parse(data); } catch { return; }
     if (!event || typeof event !== "object") return;
@@ -348,7 +361,7 @@ function wireChannel(entry, channel) {
       if (!canControl()) { disconnectEntry(entry.id); return; }
       if (event.kind === "requestPrivacy") {
         if (entry.allowPrivacy && !privacy) { privacyRequested = true; renderHost(); }
-      } else if (["move", "button", "wheel", "key", "release"].includes(event.kind)) {
+      } else if (["move", "button", "wheel", "key", "release", "copy", "paste-remote"].includes(event.kind)) {
         // Isolate a flooding data channel before it can close the host's
         // signaling socket and interrupt the other viewers.
         const now = performance.now();
@@ -359,7 +372,24 @@ function wireChannel(entry, channel) {
         if (++entry.inputCount > 350) { disconnectEntry(entry.id); return; }
         send({ type: "input", id: entry.id, event });
       }
+    } else if (event.kind === "remote-copy" && entry.canCopy && event.context === entry.copyContext && !document.hidden) {
+      if (typeof event.text !== "string" || !event.text || Array.from(event.text).length > 8192) {
+        if (event.serial) notice("未取得新複製的純文字。");
+        return;
+      }
+      const fallback = el("copied-text");
+      fallback.hidden = true;
+      fallback.value = "";
+      Promise.resolve().then(() => navigator.clipboard.writeText(event.text)).catch(() => {
+        if (entries.get(entry.id) !== entry || entry.copyContext !== event.context) return;
+        fallback.hidden = false;
+        fallback.value = event.text;
+        fallback.select();
+        notice("請複製已選取的文字到本機剪貼簿。");
+      });
     } else if (event.kind === "privacyState") {
+      if ("copy" in event) entry.canCopy = event.copy === true;
+      el("copy-selection").hidden = !entry.canCopy;
       el("request-privacy").hidden = !event.supported;
       el("request-privacy").disabled = event.enabled;
       el("request-privacy").textContent = event.enabled ? "隱私模式已開啟" : "請求隱私模式";
@@ -553,6 +583,12 @@ async function receive(message) {
       if (isHost) removeEntry(message.id);
       else reset(message.type === "denied" ? "分享端未同意這次請求。" : "此次遠端連線已結束。");
       break;
+    case "remote-copy": {
+      const entry = entries.get(message.id);
+      if (isHost && entry?.control && canControl() && entry.channel?.readyState === "open")
+        entry.channel.send(JSON.stringify({...message, kind: "remote-copy"}));
+      break;
+    }
     case "privacy":
       if (!isHost) return;
       privacyPending = privacyRequested = false;
@@ -586,6 +622,17 @@ el("join-form").addEventListener("submit", (event) => {
   el("cancel").hidden = false;
   try { openSession({ type: "join", name, code }); } catch { reset("無法連到分享服務。"); }
 });
+el("copy-selection").onclick = () => activeController()?.copySelection?.();
+el("screen").addEventListener("keydown", e => {
+  const entry = activeController();
+  if (!entry?.canCopy || !e.isTrusted || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey ||
+      e.isComposing || !["KeyC", "KeyV"].includes(e.code)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (e.repeat) return;
+  if (e.code === "KeyC") entry.copySelection();
+  else if (entry.channel?.readyState === "open") entry.channel.send(JSON.stringify({kind: "paste-remote"}));
+}, true);
 el("start").addEventListener("click", startSharing);
 el("stop").addEventListener("click", () => reset("畫面分享已停止。"));
 el("cancel").addEventListener("click", () => reset());

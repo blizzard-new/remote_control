@@ -85,6 +85,21 @@ public class DashboardTest {
             while (!expected.equals(evaluate(web, "window.copied")) &&
                     SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
             assertEquals(expected, evaluate(web, "window.copied"));
+            String remote = "電腦複製的文字\n📋";
+            evaluate(web, "window.remoteCopyStored=(id,ok)=>window.stored=[id,ok];"
+                    + "ViewerScreen.writeRemoteClipboard(42," + org.json.JSONObject.quote(remote) + ")");
+            deadline = SystemClock.elapsedRealtime() + 5000;
+            while (!"[42,true]".equals(evaluate(web, "window.stored")) &&
+                    SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+            assertEquals("[42,true]", evaluate(web, "window.stored"));
+            test.runOnMainSync(() -> {
+                android.widget.EditText localField = new android.widget.EditText(home);
+                home.addContentView(localField, new android.view.ViewGroup.LayoutParams(300, 100));
+                localField.requestFocus();
+                localField.setSelection(0);
+                assertTrue(localField.onTextContextMenuItem(android.R.id.paste));
+                assertEquals(remote, localField.getText().toString());
+            });
         } finally {
             test.runOnMainSync(home::finish);
         }

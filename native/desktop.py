@@ -13,7 +13,7 @@ def validate_event(event):
     if not isinstance(event, dict):
         raise ValueError("輸入事件格式錯誤")
     kind = event.get("kind")
-    if kind not in ("move", "button", "wheel", "key", "release", "text", "paste"):
+    if kind not in ("move", "button", "wheel", "key", "release", "text", "paste", "copy", "paste-remote"):
         raise ValueError("不支援的輸入事件")
     if kind == "text":
         value = event.get("text")
@@ -73,6 +73,7 @@ class Desktop:
                 reason = "access"
         result = {
             "control": width > 0 and height > 0,
+            "copy": hasattr(self._backend, "clipboard_revision"),
             "paste": hasattr(self._backend, "copy_text"),
             "keyboard": hasattr(self._backend,"editable_focus"),
             "privacy": width > 0 and height > 0 and bool(getattr(self._backend, "privacy_supported", False)),
@@ -106,6 +107,14 @@ class Desktop:
     def privacy_enabled(self):
         return bool(getattr(self._backend, "privacy_enabled", False))
 
+    def clipboard_revision(self):
+        return self._backend.clipboard_revision()
+
+    def clipboard_text(self):
+        value = self._backend.clipboard_text()
+        validate_event({"kind": "paste", "text": value})
+        return value
+
     def apply(self, event, monitor=None):
         validate_event(event)
         if event["kind"] == "release":
@@ -114,22 +123,39 @@ class Desktop:
         if not self.capabilities["control"]:
             self.release()
             raise RuntimeError("遠端輸入需要支援的單螢幕桌面")
-        if event["kind"] == "paste":
+        if event["kind"] in ("copy", "paste", "paste-remote"):
+            modifiers = tuple(getattr(self, "_held_modifiers", ()))
             self.release()
-            self._backend.copy_text(event["text"])
+            if event["kind"] == "paste":
+                self._backend.copy_text(event["text"])
+            key = "KeyC" if event["kind"] == "copy" else "KeyV"
             modifier = "MetaLeft" if sys.platform == "darwin" else "ControlLeft"
             try:
-                for code, down in ((modifier, True), ("KeyV", True), ("KeyV", False), (modifier, False)):
+                for code, down in ((modifier, True), (key, True), (key, False), (modifier, False)):
                     self._backend.apply({"kind": "key", "code": code, "down": down})
             finally:
                 self.release()
+            for code in modifiers:
+                self._backend.apply({"kind": "key", "code": code, "down": True})
+                self._held_modifiers.add(code)
             return
         if monitor is None:
             self._backend.apply(event)
         else:
             self._backend.apply(event, monitor)
 
+        if event["kind"] == "key" and event["code"] in (
+            "ControlLeft", "ControlRight", "MetaLeft", "MetaRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight"
+        ):
+            if not hasattr(self, "_held_modifiers"):
+                self._held_modifiers = set()
+            if event["down"]:
+                self._held_modifiers.add(event["code"])
+            else:
+                self._held_modifiers.discard(event["code"])
+
     def release(self):
+        self._held_modifiers = set()
         if self._backend is not None:
             self._backend.release_all()
 

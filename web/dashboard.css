@@ -585,13 +585,13 @@ summary {
   border-radius: 6px;
   font-size: 16px;
 }
-#paste-dialog {
+#paste-dialog, #copy-dialog {
   max-width: min(28rem, 88vw);
   border: 0;
   border-radius: 10px;
   padding: 16px;
 }
-#paste-dialog textarea {
+#paste-dialog textarea, #copy-dialog textarea {
   display: block;
   width: 100%;
   margin-block: 10px;

@@ -17,6 +17,7 @@ from time import monotonic, perf_counter, sleep
 
 from aiohttp import web, WSMsgType
 from native.linux import X11SessionError
+from native.desktop import validate_event
 
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -38,6 +39,15 @@ def matches(provided, expected):
 
 
 @dataclass
+class CopyWatch:
+    context: int
+    serial: int
+    revision: int | None
+    deadline: float
+    task: asyncio.Task | None = None
+
+
+@dataclass
 class Peer:
     id: str
     name: str
@@ -48,6 +58,11 @@ class Peer:
     allow_privacy: bool = False
     focus_task: object = None
     screenshot_after: float = 0.0
+    copy_watch: CopyWatch | None = None
+    copy_version: int = 0
+    copy_time: float = 0.0
+    menu_context: int = 0
+    menu_until: float = 0.0
 
 
 async def send(socket, kind, **fields):
@@ -140,6 +155,7 @@ class Room:
         if self.peers.pop(peer.id, None) is None:
             return
         if peer.focus_task: peer.focus_task.cancel()
+        self.stop_copy(peer)
         host = self.host
         private = self.privacy
         if not any(p.approved for p in self.peers.values()):
@@ -160,6 +176,7 @@ class Room:
         self.peers.clear()
         for p in peers:
             if p.focus_task: p.focus_task.cancel()
+            self.stop_copy(p)
         await self.stop_capture()
         self.release_control()
         await asyncio.gather(*(send(p.socket, "left", id=p.id) for p in peers))
@@ -246,6 +263,70 @@ class Room:
         if self.peers.get(peer.id) is peer and peer.control:
             await send(peer.socket,"keyboard",editable=editable,serial=serial)
 
+    def stop_copy(self, peer):
+        if peer.copy_watch:
+            peer.copy_watch.task.cancel()
+            peer.copy_watch = None
+
+    def clipboard_revision(self):
+        try:
+            return self.desktop.clipboard_revision()
+        except (AttributeError, ImportError, RuntimeError, OSError):
+            return None
+
+    def arm_copy(self, peer, event):
+        # Only look for a new clipboard owner after remote Copy or a menu click.
+        # The pre-existing clipboard is never exported on connection or on a failed copy.
+        context = event.get("copyContext")
+        serial = event.get("copySerial", 0)
+        if type(context) is not int or not 0 < context <= 0x7fffffff or type(serial) is not int:
+            return
+        explicit = event.get("kind") == "copy" and 0 < serial <= 0x7fffffff
+        now = monotonic()
+        pressed = event.get("kind") == "button" and event.get("down") is True
+        if pressed and event["button"] == 2:
+            peer.menu_context, peer.menu_until = context, now + 15
+            return
+        menu = pressed and event["button"] == 0 and peer.menu_context == context and now < peer.menu_until
+        peer.menu_context = 0
+        if not (explicit or menu):
+            return
+        deadline = now + 1.5
+        self.stop_copy(peer)
+        watch = CopyWatch(context, serial if explicit else 0, self.clipboard_revision(), deadline)
+        peer.copy_watch = watch
+        watch.task = asyncio.create_task(self.finish_copy(peer, watch))
+
+    async def finish_copy(self, peer, watch):
+        result = None
+        try:
+            while watch.revision is not None and monotonic() < watch.deadline:
+                await asyncio.sleep(0.05)
+                revision = self.clipboard_revision()
+                if revision is None or revision == watch.revision:
+                    continue
+                try:
+                    text = await asyncio.to_thread(self.desktop.clipboard_text)
+                except ValueError:
+                    break
+                except (ImportError, OSError, RuntimeError):
+                    # Clipboard owners can advertise text before it is available.
+                    continue
+                if revision == self.clipboard_revision():
+                    result = text
+                    break
+            if (self.peers.get(peer.id) is peer and peer.control and peer.copy_watch is watch
+                    and (result is not None or watch.serial)):
+                if result is not None:
+                    peer.copy_version += 1
+                    peer.copy_time = monotonic()
+                await send(self.host, "remote-copy", id=peer.id, context=watch.context, serial=watch.serial, version=peer.copy_version,
+                           **({"text": result} if result is not None else
+                              {"error": "未取得新複製的文字。請選取 1 至 8192 個字元的純文字後再試一次。"}))
+        finally:
+            if peer.copy_watch is watch:
+                peer.copy_watch = None
+
     async def host_message(self, message):
         host = self.host
         kind = message.get("type")
@@ -313,12 +394,24 @@ class Room:
             try:
                 event = message["event"]
                 screen = message.get("screen")
+                if screen is not None and (not isinstance(screen, str) or screen not in self.monitors):
+                    return
+                if "copyContext" in event:
+                    validate_event(event)
+                    self.arm_copy(peer, event)
+                if event.get("kind") == "paste":
+                    watch = peer.copy_watch
+                    if event.get("fromShortcut") is True and (
+                        (event.get("seenCopy", 0) != peer.copy_version and monotonic() - peer.copy_time < 1.5) or
+                        (watch and watch.revision is not None and self.clipboard_revision() not in (None, watch.revision))
+                    ):
+                        event = {"kind": "paste-remote"}
+                    else:
+                        self.stop_copy(peer)  # Do not echo a tablet-to-computer paste.
                 if screen is None:
                     self.desktop.apply(event)
-                elif isinstance(screen, str) and screen in self.monitors:
-                    self.desktop.apply(event, self.monitors[screen])
                 else:
-                    return
+                    self.desktop.apply(event, self.monitors[screen])
                 if event.get("kind") == "paste":
                     return await send(peer.socket, "paste-result")
                 serial = event.get("tap")
@@ -327,7 +420,11 @@ class Room:
                     if peer.focus_task: peer.focus_task.cancel()
                     peer.focus_task = asyncio.create_task(self.check_keyboard(peer, serial))
             except (OSError, ValueError, RuntimeError) as exc:
-                if message["event"].get("kind") == "paste":
+                if message["event"].get("kind") == "copy":
+                    self.stop_copy(peer)
+                    return await send(self.host, "remote-copy", id=peer.id, context=event.get("copyContext"),
+                                      serial=event.get("copySerial"), error="電腦無法複製選取的文字。")
+                if message["event"].get("kind") in ("paste", "paste-remote"):
                     return await send(peer.socket, "paste-result", error="電腦無法貼上文字，請確認輸入位置後再試一次。")
                 await error(host, str(exc), id=peer.id)
         else:

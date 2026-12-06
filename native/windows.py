@@ -103,6 +103,16 @@ class WindowsBackend:
         self.privacy_supported = sys.getwindowsversion().build >= 19041 and not primary_only
         self._curtain = PrivacyCurtain()
 
+    def clipboard_revision(self):
+        return self.user.GetClipboardSequenceNumber()
+
+    def clipboard_text(self):
+        import pyperclip
+        try:
+            return pyperclip.paste()
+        except pyperclip.PyperclipException as exc:
+            raise RuntimeError("Windows 剪貼簿目前無法讀取。") from exc
+
     def copy_text(self, text):
         import pyperclip
         try:

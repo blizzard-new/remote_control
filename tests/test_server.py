@@ -71,6 +71,44 @@ class SignalingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approved["iceServers"], self.ice)
         self.assertEqual(approved["control"], control)
 
+    async def test_copy_exports_only_fresh_text_to_the_authorized_controller(self):
+        host, code = await self.host()
+        viewer, view_id = await self.join(host, code)
+        controller, control_id = await self.join(host, code)
+        await self.approve(host, viewer, view_id, False)
+        await self.approve(host, controller, control_id, True)
+        revision = 0
+        reads = []
+        self.desktop.clipboard_revision = lambda: revision
+
+        def read():
+            reads.append(revision)
+            return "重複複製也可以 📋"
+
+        self.desktop.clipboard_text = read
+        event = {"kind": "copy", "copyContext": 10, "copySerial": 1}
+        await host.send_json({"type": "input", "id": view_id, "event": event})
+        await self.expect(host, "error")
+        self.assertEqual(self.desktop.events, [])
+        await host.send_json({"type": "input", "id": control_id, "event": event})
+        failed = await self.expect(host, "remote-copy")
+        self.assertIn("error", failed)
+        self.assertNotIn("text", failed)
+        self.assertFalse(reads)
+
+        def copy(_event):
+            nonlocal revision
+            revision += 1
+
+        self.desktop.apply = copy
+        for serial in (2, 3):
+            event["copySerial"] = serial
+            await host.send_json({"type": "input", "id": control_id, "event": event})
+            result = await self.expect(host, "remote-copy")
+            self.assertEqual((result["id"], result["serial"], result["text"]),
+                             (control_id, serial, "重複複製也可以 📋"))
+        self.assertEqual(reads, [1, 2])
+
     async def test_busy_desktop_capture_replies_with_the_request_number(self):
         started, finish = asyncio.Event(), asyncio.Event()
         picture = bytes.fromhex("ffd8ffd9")

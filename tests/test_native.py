@@ -52,6 +52,23 @@ class WindowsScreenshotTests(unittest.TestCase):
                 self.assertEqual((screenshot.format, screenshot.size), ("PNG", monitor.size))
 
 
+@unittest.skipUnless(sys.platform in ("win32", "darwin") and os.environ.get("REMOTE_TEST_CLIPBOARD") == "1",
+                     "requires an opted-in disposable desktop clipboard")
+class ClipboardTests(unittest.TestCase):
+    def test_real_clipboard_revision_and_unicode_read(self):
+        if sys.platform == "win32":
+            backend = WindowsBackend(primary_only=True)
+        else:
+            from native.macos import MacBackend
+            backend = MacBackend(primary_only=True)
+        sample = "平板遠端測試 📋\n第二行"
+        for _ in range(2):
+            baseline = backend.clipboard_revision()
+            backend.copy_text(sample)
+            self.assertNotEqual(backend.clipboard_revision(), baseline)
+            self.assertEqual(backend.clipboard_text().replace("\r\n", "\n"), sample)
+
+
 class NativeInputTests(unittest.TestCase):
     def setUp(self):
         # Capture the generated INPUT records without touching a physical desktop.

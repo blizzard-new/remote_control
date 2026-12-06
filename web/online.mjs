@@ -399,7 +399,8 @@ function closeSession(s, message) {
   } else {
     keyboard(false);
     $("paste-dialog").close();
-    $("paste-button").hidden = true;
+    $("paste-button").hidden = $("copy-button").hidden = $("save-copy").hidden = true;
+    resetRemoteCopy(s);
     viewerSession = null;
     mobileView(false);
     $("keyboard-button").hidden =
@@ -1009,7 +1010,12 @@ async function connectRelay(s) {
             if (current(s) && s.peers.get(id) === p && s.hasPicture && !s.switchingScreen)
               s.relay.json(id, { t: "input", event, screen: p.screen });
           });
+          s.canCopy = m.copy === true;
+          s.copyContext = ++clipboardSerial;
+          $("copy-button").hidden = !s.canCopy;
           s.sendInput = (event) => {
+            if (s.canCopy && event.kind === "button" && event.down && (event.button === 0 || event.button === 2))
+              event = { ...event, copyContext: s.copyContext };
             if (s.hasPicture && !s.switchingScreen) s.inputPacer.push(event);
           };
           $("keyboard-button").hidden = !m.keyboard;
@@ -1024,6 +1030,8 @@ async function connectRelay(s) {
             { detectText: m.keyboard === true },
           );
         }
+      } else if (p.approved && p.control && s.canCopy && m.t === "remote-copy") {
+        receiveCopy(s, m);
       } else if (p.approved && p.control && s.canPaste && m.t === "paste-result") {
         screenshotStatus(s, m.error ? safeText(m.error, 100) : "已將文字送到電腦的輸入位置。");
       } else if (p.approved && m.t === "screenshot-result" && s.screenshotTimer) {
@@ -1206,6 +1214,7 @@ function request(s, p, name) {
         control: p.control,
         keyboard: !!s.cap?.keyboard,
         paste: !!s.cap?.paste,
+        copy: !!s.cap?.copy,
         canReconnect: true,
         windowsScreenshots: s.windowsScreenshots,
         remembered,
@@ -1712,6 +1721,7 @@ function viewerScreens(s, p, screens) {
   };
 }
 function waitForScreen(s, p, screen) {
+  resetRemoteCopy(s);
   s.inputPacer?.cancel();
   s.tap = null;
   s.clipboardRequest = null;
@@ -1910,6 +1920,13 @@ function standby() {
         if (current(s)) s.screenPoll = setInterval(() => {
           if (s.local.readyState === 1) s.local.send(JSON.stringify({ type: "capabilities" }));
         }, 2500);
+      }
+      if (m.type === "remote-copy") {
+        const p = [...s.peers.values()].find(peer => peer.localId === m.id);
+        if (p?.approved && p.control && !p.pendingScreen && !p.ending)
+          s.relay.json(p.id, {t: "remote-copy", context: m.context, serial: m.serial,
+            version: m.version, text: m.text, error: m.error});
+        return;
       }
       if (m.type === "screen-changed") {
         if (s.captureSequence && m.frame !== s.captureNumber) return;
@@ -2168,33 +2185,119 @@ $("keyboard-button").onclick = () => {
 };
 
 let clipboardSerial = 0;
-function pasteText(s, text) {
+function validClipboardText(text) {
+  return typeof text === "string" && text.length > 0 && text.length <= 16384 &&
+    Array.from(text).length <= 8192 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]/u.test(text);
+}
+function resetRemoteCopy(s) {
+  s.copyContext = ++clipboardSerial;
+  s.copyPending = null;
+  s.remoteText = null;
+  s.copyDelivery = null;
+  clearTimeout(s.copyTimeout);
+  $("save-copy").hidden = true;
+  $("copy-dialog").close();
+  $("copy-text").value = "";
+}
+function copySelection(s) {
+  if (!s?.canCopy || !s.hasPicture || s.switchingScreen) return;
+  resetRemoteCopy(s);
+  s.clipboardRequest = null;
+  if (document.activeElement === $("copy-button")) canvas.focus({preventScroll: true});
+  s.copyPending = ++clipboardSerial;
+  s.copyTimeout = setTimeout(() => {
+    if (!current(s) || !s.copyPending) return;
+    s.copyPending = null;
+    screenshotStatus(s, "尚未收到複製結果。");
+  }, 4500);
+  s.sendInput({kind: "copy", copyContext: s.copyContext, copySerial: s.copyPending});
+}
+function copyStored(id, success) {
+  const s = viewerSession;
+  if (!s?.canCopy || s.copyDelivery !== id || !s.hasPicture || s.switchingScreen) return;
+  if (success) s.storedCopyVersion = s.copyVersion;
+  $("save-copy").hidden = success;
+  screenshotStatus(s, success ? "已複製，可在本機或遠端貼上。" : "已在遠端複製，點「存到本機」可在這台裝置貼上。");
+}
+window.remoteCopyStored = copyStored;
+async function storeCopy(s, manual = false) {
+  const id = s.copyDelivery = ++clipboardSerial;
+  if (window.ViewerScreen?.writeRemoteClipboard) {
+    window.ViewerScreen.writeRemoteClipboard(id, s.remoteText);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(s.remoteText);
+    copyStored(id, true);
+  } catch {
+    copyStored(id, false);
+    if (manual && current(s) && s.copyDelivery === id) {
+      $("copy-text").value = s.remoteText;
+      $("copy-dialog").showModal();
+      $("copy-text").select();
+    }
+  }
+}
+function receiveCopy(s, m) {
+  if (!s.hasPicture || s.switchingScreen || m.context !== s.copyContext || document.hidden) return;
+  if (m.serial && m.serial !== s.copyPending) return;
+  if (m.serial) {
+    clearTimeout(s.copyTimeout);
+    s.copyPending = null;
+  }
+  if (!validClipboardText(m.text)) {
+    if (m.serial) screenshotStatus(s, "未取得新複製的純文字（最多 8192 個字元）。");
+    return;
+  }
+  s.copyVersion = m.version;
+  s.remoteText = m.text;
+  storeCopy(s);
+}
+$("copy-button").onclick = e => { if (e.isTrusted) copySelection(viewerSession); };
+$("save-copy").onclick = e => {
+  if (e.isTrusted && viewerSession?.canCopy && viewerSession.remoteText) storeCopy(viewerSession, true);
+};
+$("copy-close").onclick = () => $("copy-dialog").close();
+$("copy-dialog").onclose = () => { $("copy-text").value = ""; };
+function pasteText(s, text, fromShortcut = false, seenCopy = 0) {
   if (!s || !current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen) return;
-  if (typeof text !== "string" || !text || text.length > 16384 || Array.from(text).length > 8192 ||
-      /[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]/u.test(text)) {
+  if (s.canCopy && fromShortcut && (s.copyPending || text === s.remoteText)) {
+    s.sendInput({kind: "paste-remote"});
+    return;
+  }
+  if (!validClipboardText(text)) {
     screenshotStatus(s, "請貼上 1 至 8192 個字元的純文字。");
     return;
   }
-  s.sendInput({kind: "paste", text});
+  s.sendInput({kind: "paste", text, ...(fromShortcut ? {fromShortcut: true, seenCopy} : {})});
 }
 
 function clipboardText(request, text) {
   const s = viewerSession;
   if (!s?.canPaste || s.clipboardRequest !== request || !s.hasPicture || s.switchingScreen) return;
   s.clipboardRequest = null;
-  if (text === null || text === "") {
+  if (s.canCopy && s.pasteShortcut && (text === null || text === "")) {
+    s.sendInput({kind: "paste-remote"});
+  } else if (text === null || text === "") {
     $("paste-dialog").showModal();
     $("paste-text").focus();
   } else {
-    pasteText(s, text);
+    pasteText(s, text, s.pasteShortcut, s.pasteSeenCopy);
   }
 }
 window.remoteClipboardText = clipboardText;
 
-async function readClipboard() {
+async function readClipboard(fromShortcut = false) {
   const s = viewerSession;
   if (!s?.canPaste || !s.hasPicture || s.switchingScreen || $("paste-dialog").open) return;
   s.tap = null;
+  s.pasteShortcut = fromShortcut;
+  s.pasteSeenCopy = s.storedCopyVersion || 0;
+  if (fromShortcut && s.canCopy && s.copyPending) {
+    s.clipboardRequest = null;
+    s.sendInput({kind: "paste-remote"});
+    return;
+  }
   const request = s.clipboardRequest = ++clipboardSerial;
   if (window.ViewerScreen?.pasteFromClipboard) {
     window.ViewerScreen.pasteFromClipboard(request);
@@ -2216,14 +2319,20 @@ $("paste-send").onclick = () => {
   pasteText(viewerSession, text);
 };
 
-// A physical keyboard in the Android viewer should paste from this tablet.
 window.addEventListener("keydown", (e) => {
-  if (e.isTrusted && viewerSession?.canPaste && window.ViewerScreen &&
-      (e.target === canvas || e.target === ime) && e.code === "KeyV" &&
-      (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+  if (!e.isTrusted || (e.target !== canvas && e.target !== ime) ||
+      !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.isComposing) return;
+  if (e.code === "KeyC" && viewerSession?.canCopy) {
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (!e.repeat) readClipboard();
+    if (!e.repeat) copySelection(viewerSession);
+  } else if (e.code === "KeyV" && viewerSession?.canPaste && (window.ViewerScreen || viewerSession.canCopy)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) {
+      if (window.ViewerScreen) readClipboard(true);
+      else viewerSession.sendInput({kind: "paste-remote"});
+    }
   }
 }, true);
 for (const field of [canvas, ime]) {
