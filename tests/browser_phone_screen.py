@@ -220,9 +220,9 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                     const { Relay } = await import('/relay.mjs');
                     const send = Relay.prototype.sendImage;
                     window.relayFrames = [];
-                    Relay.prototype.sendImage = function(id, bytes, parts, patch) {
+                    Relay.prototype.sendImage = function(id, bytes, ...options) {
                         window.relayFrames.push([bytes[0], bytes.length]);
-                        return send.call(this, id, bytes, parts, patch);
+                        return send.call(this, id, bytes, ...options);
                     };
                     const original = window.createImageBitmap;
                     window.hostDecodes = 0;

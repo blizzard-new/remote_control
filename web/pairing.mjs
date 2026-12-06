@@ -388,9 +388,9 @@ export class HostChannels {
     r?.relay.cancelImage(r.remote);
   }
 
-  sendImage(id, image, parts, patch) {
+  sendImage(id, image, parts, patch, windowed) {
     const r = this.routes.get(id);
-    return r?.relay.sendImage(r.remote, image, parts, patch);
+    return r?.relay.sendImage(r.remote, image, parts, patch, windowed);
   }
   send(id, type, data) {
     const r = this.routes.get(id);

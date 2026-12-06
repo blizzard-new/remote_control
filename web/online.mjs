@@ -15,7 +15,7 @@ import {
   resumeAnswer,
 } from "./pairing.mjs";
 import { devices } from "./devices.mjs";
-import { attachInput, pictureBounds } from "./input.mjs";
+import { attachInput, paceInput, pictureBounds } from "./input.mjs";
 import { DEFAULT_RELAY, Relay, parseInvite } from "./relay.mjs";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.hash.slice(1));
@@ -424,6 +424,7 @@ function closeSession(s, message) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     clearTimeout(s.mediaTimer);
     clearInterval(s.statsTimer);
+    s.inputPacer?.cancel();
     s.detach?.();
   }
   s.abort.abort();
@@ -646,6 +647,7 @@ async function connectRelay(s) {
           avc: false,
           frameParts: true,
           jpegRows: true,
+          jpegWindow: true,
           screenRequest: !!window.PhoneDevices,
           ...(s.resume?.length ? { resume: s.resume.map((r) => r.offer) } : {}),
           ...profile(),
@@ -714,6 +716,14 @@ async function connectRelay(s) {
       if (type === 3 && !s.host && p.approved && !p.noAVC) {
         receiveVideo(s, p, data);
         return;
+      }
+      if (type === 7 && !s.host && p.approved && data.length > 4 && data.length <= SINGLE_IMAGE + 4) {
+        const serial = new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
+        if (!serial) return;
+        data = data.subarray(4);
+        p.receivedBase = { serial, image: data };
+        s.relay.json(id, { t: "image-received", serial });
+        type = 2;
       }
       if (type === 4 && !s.host && p.approved) {
         p.assembly ??= new ImageAssembly();
@@ -840,6 +850,7 @@ async function connectRelay(s) {
           p.profile = profile(m);
           p.frameParts = m.frameParts === true;
           p.jpegRows = p.frameParts && m.jpegRows === true;
+          p.jpegWindow = p.jpegRows && m.jpegWindow === true;
           p.supportsScreens = m.monitorControls === true;
           p.viewOnly = m.viewOnly === true;
           p.platform = platforms.has(m.platform) ? m.platform : "";
@@ -988,9 +999,12 @@ async function connectRelay(s) {
             : "已獲准觀看。",
         );
         if (p.control) {
-          s.sendInput = (event) => {
-            if (s.hasPicture && !s.switchingScreen)
+          s.inputPacer = paceInput((event) => {
+            if (current(s) && s.peers.get(id) === p && s.hasPicture && !s.switchingScreen)
               s.relay.json(id, { t: "input", event, screen: p.screen });
+          });
+          s.sendInput = (event) => {
+            if (s.hasPicture && !s.switchingScreen) s.inputPacer.push(event);
           };
           $("keyboard-button").hidden = !m.keyboard;
           s.canPaste = m.paste === true;
@@ -1642,6 +1656,7 @@ function nextFrame(s) {
   const now = performance.now();
   s.captureEdge = Math.max(...settings.map((p) => p.edge));
   s.captureSharp = settings.some((p) => p.sharp);
+  s.captureFps = Math.min(60, screens.length * Math.max(...settings.map((p) => p.fps)));
   s.local.send(
     JSON.stringify({
       type: "primary-frame",
@@ -1652,7 +1667,7 @@ function nextFrame(s) {
       } : {}),
       edge: s.captureEdge,
       sharp: s.captureSharp,
-      fps: Math.min(60, screens.length * Math.max(...settings.map((p) => p.fps))),
+      fps: s.captureFps,
       screen: s.captureScreen,
     }),
   );
@@ -1681,6 +1696,7 @@ function viewerScreens(s, p, screens) {
   };
 }
 function waitForScreen(s, p, screen) {
+  s.inputPacer?.cancel();
   s.tap = null;
   s.clipboardRequest = null;
   $("paste-dialog").close();
@@ -1738,7 +1754,7 @@ function startCapture(s) {
     // A quality change during native capture applies to the next capture. Re-encoding
     // an obsolete frame wastes a decode and can briefly show the former setting.
     const viewers = peers.filter((p) => s.captureProfiles.get(p.id) === p.profile &&
-      !p.direct && !p.sendingImage && now >= (p.nextFrame || 0));
+      !p.direct && !p.sendingImage && (p.profile.fps >= s.captureFps || now >= (p.nextFrame || 0)));
     const webRTC = peers.some((p) => p.pc?.connectionState === "connected");
     let image;
     try {
@@ -1801,9 +1817,9 @@ function startCapture(s) {
         p.pendingScreen = false;
         const screen = p.screen;
         Promise.resolve(switchNotice).then(async () => {
-          const patch = rowPatch(p.jpegBase, jpeg);
-          const serial = await s.relay.sendImage(p.id, patch || jpeg, p.frameParts, !!patch);
-          if (!patch && jpeg.length > SINGLE_IMAGE && p.jpegRows && p.screen === screen)
+          const patch = rowPatch(p.jpegBase, jpeg, p.jpegWindow);
+          const serial = await s.relay.sendImage(p.id, patch || jpeg, p.frameParts, !!patch, p.jpegWindow);
+          if (!patch && (p.jpegWindow || jpeg.length > SINGLE_IMAGE) && p.jpegRows && p.screen === screen)
             p.jpegBase = serial ? jpegReference(serial, jpeg) : null;
         })
           .finally(() => {

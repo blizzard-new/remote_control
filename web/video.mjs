@@ -109,8 +109,8 @@ export function jpegReference(serial, image) {
   return { serial, image, rows: new Map(rows.map((row) => [row.hash, row])) };
 }
 
-export function rowPatch(base, image) {
-  if (!base || image.length <= SINGLE_IMAGE || image.length > MAX_IMAGE) return null;
+export function rowPatch(base, image, smallFrames = false) {
+  if (!base || (!smallFrames && image.length <= SINGLE_IMAGE) || image.length > MAX_IMAGE) return null;
   const rows = restartRows(image);
   if (!rows) return null;
   const chunks = [];
@@ -153,7 +153,7 @@ export function restoreRowPatch(base, packet) {
   const header = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
   const length = header.getUint32(8);
   if (header.getUint32(0) !== ROW_PATCH || header.getUint32(4) !== base.serial ||
-      length <= SINGLE_IMAGE || length > MAX_IMAGE) return null;
+      length === 0 || length > MAX_IMAGE) return null;
   const image = new Uint8Array(length);
   let position = 12, output = 0, count = 0;
   while (position + 8 <= packet.length && ++count <= 1025) {

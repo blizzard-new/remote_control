@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attachInput, pictureBounds, screenPoint, wheelPixels } from '../web/input.mjs';
+import { attachInput, paceInput, pictureBounds, screenPoint, wheelPixels } from '../web/input.mjs';
 
 function event(target, type, properties = {}) {
   const value = Object.assign(new Event(type, { cancelable: true }), properties);
@@ -141,4 +141,41 @@ test('Android native scroll is consumed only on the authorized picture and prese
   assert.equal(win.remoteControlAndroidWheel, undefined);
   doc.hidden = false;
   assert.equal(wheel(0.5, 0.5, 1, 1), false);
+});
+
+test('online pointer bursts keep the newest position, wheel distance and ordered button edges', () => {
+  let now = 0, due, callback;
+  const sent = [];
+  const pacer = paceInput(e => sent.push(e), { now: () => now }, {
+    setTimeout(fn, delay) { due = now + delay; callback = fn; return 1; },
+    clearTimeout() { callback = null; },
+  });
+  const move = x => ({ kind: 'move', x, y: 0 });
+  const wheel = dy => ({ kind: 'wheel', x: 0.5, y: 0.5, dx: -dy / 4, dy });
+  const click = { kind: 'button', button: 0, down: true, x: 1, y: 0 };
+  for (now = 0; now < 1000; now++) {
+    if (callback && due <= now) callback();
+    pacer.push(move(now / 999));
+    if (!now) assert.deepEqual(sent, [move(0)]);
+  }
+  pacer.push(click);
+  assert.ok(sent.length <= 93);
+  assert.deepEqual(sent.slice(-2), [move(1), click]);
+  const count = sent.length;
+  for (let i = 0; i < 240; i++, now += 4) {
+    if (callback && due <= now) callback();
+    pacer.push(wheel(1.5));
+  }
+  pacer.push(wheel(-3));
+  pacer.push({kind:'release'});
+  const scroll = sent.slice(count, -2);
+  assert.ok(scroll.length <= 90);
+  assert.equal(scroll.reduce((n, e) => n + e.dy, 0), 360);
+  assert.equal(scroll.reduce((n, e) => n + e.dx, 0), -90);
+  assert.deepEqual(sent.slice(-2), [wheel(-3), {kind:'release'}]);
+  pacer.push(move(0.1));
+  pacer.cancel();
+  assert.equal(callback, null);
+  pacer.push(move(0.2));
+  assert.deepEqual(sent.at(-1), move(0.2));
 });

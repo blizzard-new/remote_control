@@ -144,6 +144,7 @@ export class Relay {
     ws.onclose = () =>
       incoming.finally(() => {
         this.closed = true;
+        for (const id of this.peers.keys()) this.cancelImage(id);
         this.events.closed();
       });
   }
@@ -161,7 +162,7 @@ export class Relay {
         return;
       }
       if (m.t === "left") {
-        this.peers.get(m.id)?.acknowledge?.();
+        this.cancelImage(m.id);
         this.peers.delete(m.id);
         this.events.left(m.id);
         return;
@@ -228,15 +229,15 @@ export class Relay {
   }
   imageReceived(id, serial) {
     const peer = this.peers.get(id);
-    if (peer && peer.imageSerial === serial) peer.acknowledge?.(true);
+    peer?.receipts?.get(serial)?.finish(true);
   }
 
   cancelImage(id) {
     const peer = this.peers.get(id);
-    if (peer?.sendingImage) {
-      peer.imageCancelled = true;
-      peer.acknowledge?.();
-    }
+    if (!peer) return;
+    peer.imageCancelled = true;
+    for (const receipt of peer.receipts?.values() || []) receipt.finish(false);
+    peer.lastReceipt = null;
   }
   mediaDelay(bytes, now) {
     const available = this.mediaTick === undefined ? MEDIA_BURST : Math.min(
@@ -249,7 +250,7 @@ export class Relay {
     return 0;
   }
 
-  async sendImage(id, image, parts, patch = false) {
+  async sendImage(id, image, parts, patch = false, windowed = false) {
     const peer = this.peers.get(id);
     if (
       !peer ||
@@ -261,12 +262,20 @@ export class Relay {
     peer.sendingImage = true;
     peer.imageCancelled = false;
     const fragmented = image.length > SINGLE_IMAGE;
-    let receipt, timer;
-    if (fragmented || patch) {
-      peer.imageSerial = ((peer.imageSerial || 0) + 1) >>> 0 || 1;
-      receipt = new Promise((done) => {
-        peer.acknowledge = done;
-      });
+    const previous = peer.lastReceipt;
+    let receipt, serial, timer;
+    if (fragmented || patch || windowed) {
+      serial = peer.imageSerial = ((peer.imageSerial || 0) + 1) >>> 0 || 1;
+      peer.receipts ??= new Map();
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      receipt = { promise, finish(value) {
+        clearTimeout(timer);
+        peer.receipts.delete(serial);
+        resolve(value);
+      } };
+      peer.receipts.set(serial, receipt);
+      if (windowed) peer.lastReceipt = receipt;
     }
     try {
       for (
@@ -286,24 +295,29 @@ export class Relay {
           if (!delay) break;
           await new Promise((done) => setTimeout(done, delay));
         }
-        if (patch) {
+        if (patch || (windowed && !fragmented)) {
           const packet = new Uint8Array(4 + image.length);
-          new DataView(packet.buffer).setUint32(0, peer.imageSerial);
+          new DataView(packet.buffer).setUint32(0, serial);
           packet.set(image, 4);
-          await this.send(id, 6, packet);
+          await this.send(id, patch ? 6 : 7, packet);
         } else {
           await this.send(id, fragmented ? 4 : 2,
             fragmented ? imagePiece(image, offset, peer.imageSerial) : image);
         }
       }
-      // A slow downstream must finish one large frame before another one is queued.
-      if (receipt && !peer.imageCancelled && this.peers.get(id) === peer) {
-        timer = setTimeout(peer.acknowledge, 25000);
-        if (await receipt) return peer.imageSerial;
-      }
+      if (!receipt || peer.imageCancelled || this.peers.get(id) !== peer) return;
+      if (peer.receipts.has(serial)) timer = setTimeout(() => {
+        if (windowed) this.drop(id);
+        else receipt.finish(false);
+      }, 25000);
+      // The ordered socket delivers a full reference before any patch that uses
+      // it. Allow one newer frame to travel during the receipt's return trip.
+      const barrier = windowed ? previous : receipt;
+      if ((!barrier || await barrier.promise) && !peer.imageCancelled &&
+          this.peers.get(id) === peer) return serial;
     } finally {
-      clearTimeout(timer);
-      peer.acknowledge = null;
+      if (receipt && (peer.imageCancelled || this.peers.get(id) !== peer || this.closed ||
+          this.ws.readyState !== 1)) receipt.finish(false);
       peer.sendingImage = false;
     }
   }
@@ -311,7 +325,7 @@ export class Relay {
     return this.send(id, 1, utf8.encode(JSON.stringify(value)));
   }
   drop(id) {
-    this.peers.get(id)?.acknowledge?.();
+    this.cancelImage(id);
     if (!this.peers.delete(id)) return;
     if (this.host && this.ws?.readyState === 1)
       this.ws.send(JSON.stringify({ t: "drop", id }));
@@ -320,7 +334,7 @@ export class Relay {
   }
   close() {
     this.closed = true;
-    for (const peer of this.peers.values()) peer.acknowledge?.();
+    for (const id of this.peers.keys()) this.cancelImage(id);
     this.peers.clear();
     this.ws?.close();
   }

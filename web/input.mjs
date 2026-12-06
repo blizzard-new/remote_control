@@ -26,6 +26,47 @@ export function wheelPixels(event, bounds, lineHeight = 16) {
   return Number.isFinite(dx) && Number.isFinite(dy) ? { dx, dy } : null;
 }
 
+// Send isolated input immediately. A burst gets one position or accumulated
+// wheel delta per interval, with discrete input kept in its original order.
+export function paceInput(send, clock = performance, timers = globalThis) {
+  const interval = 1000 / 90;
+  let last = -Infinity, pending = null, timer = null;
+  function flush() {
+    timers.clearTimeout(timer);
+    timer = null;
+    if (!pending) return;
+    const event = pending;
+    pending = null;
+    last = clock.now();
+    send(event);
+  }
+  function push(event) {
+    if (event.kind !== "move" && event.kind !== "wheel") {
+      flush();
+      send(event);
+      return;
+    }
+    if (pending && pending.kind !== event.kind) flush();
+    if (pending && event.kind === "wheel") {
+      const dx = pending.dx + event.dx, dy = pending.dy + event.dy;
+      if (event.x === pending.x && event.y === pending.y &&
+          pending.dx * event.dx >= 0 && pending.dy * event.dy >= 0 &&
+          Math.abs(dx) <= 8192 && Math.abs(dy) <= 8192) {
+        event = { ...event, dx, dy };
+      } else flush();
+    }
+    pending = event;
+    const wait = interval - (clock.now() - last);
+    if (wait <= 0) flush();
+    else if (timer === null) timer = timers.setTimeout(flush, Math.ceil(wait));
+  }
+  return { push, cancel() {
+    timers.clearTimeout(timer);
+    timer = pending = null;
+    last = -Infinity;
+  } };
+}
+
 export function attachInput(video, send, {detectText = false} = {}) {
   const doc = video.ownerDocument;
   const win = doc.defaultView;

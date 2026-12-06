@@ -65,14 +65,21 @@ test("a cold relay transmits the first two pieces immediately and shares its byt
 });
 
 test("scroll row references reconstruct the exact compressed image, including shifted markers", () => {
-  function image(rows) {
+  function image(rows, width = 16000) {
     const bytes = [255, 216, 255, 221, 0, 4, 0, 90, 255, 218, 0, 2];
     rows.forEach((color, i) => {
-      bytes.push(...new Array(16000).fill(color), 255, 0, 255, i + 1 === rows.length ? 217 : 208 + i % 8);
+      bytes.push(...new Array(width).fill(color), 255, 0, 255, i + 1 === rows.length ? 217 : 208 + i % 8);
     });
     return Uint8Array.from(bytes);
   }
   const rows = Array.from({ length: 30 }, (_, i) => i);
+  const compact = image(rows, 1200);
+  const compactNext = image([88, ...rows.slice(0, 29)], 1200);
+  const compactBase = jpegReference(4, compact);
+  assert.equal(rowPatch(compactBase, compactNext), null); // legacy receiver
+  const smallPatch = rowPatch(compactBase, compactNext, true);
+  assert.ok(smallPatch.length < 2500);
+  assert.deepEqual(restoreRowPatch(compactBase, smallPatch), compactNext);
   const original = image(rows), base = jpegReference(5, original);
   const next = image([88, ...rows.slice(0, 29)]);
   const patch = rowPatch(base, next);
@@ -106,4 +113,32 @@ test("a slow viewer can have only one outstanding compressed row update", async 
   relay.imageReceived(1, serial);
   assert.equal(await waiting, serial);
   assert.equal(relay.peers.get(1).sendingImage, false);
+});
+
+test("windowed frames overlap a delayed receipt but cannot queue a third frame", async () => {
+  const relay = new Relay("", true, "", {});
+  relay.ws = { readyState: 1, bufferedAmount: 0 };
+  const peer = {};
+  relay.peers.set(1, peer);
+  const packets = [];
+  relay.send = async (_id, type, bytes) => {
+    packets.push([type, new DataView(bytes.buffer).getUint32(0)]);
+  };
+  const image = Uint8Array.of(255, 216, 255, 217);
+  assert.equal(await relay.sendImage(1, image, true, false, true), 1);
+  const second = relay.sendImage(1, image, true, true, true);
+  await relay.sendImage(1, image, true, true, true);
+  assert.deepEqual(packets, [[7, 1], [6, 2]]);
+  relay.imageReceived(1, 1);
+  assert.equal(await second, 2);
+  const third = relay.sendImage(1, image, true, false, true);
+  await Promise.resolve();
+  assert.equal(peer.receipts.size, 2);
+  relay.cancelImage(1);
+  assert.equal(await third, undefined);
+  assert.equal(peer.receipts.size, 0);
+  relay.imageReceived(1, 2); // late acknowledgment from the previous screen
+  assert.equal(await relay.sendImage(1, image, true, false, true), 4);
+  relay.imageReceived(1, 4);
+  assert.equal(peer.receipts.size, 0);
 });
