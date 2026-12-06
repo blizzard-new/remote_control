@@ -35,7 +35,10 @@ public class DesktopViewerActivity extends Activity {
 
     private void fullScreen(boolean active) {
         immersive = active;
-        if (!active) waitingForKeyboardFocus = false;
+        if (!active) {
+            waitingForKeyboardFocus = false;
+            setViewerFrameRate(0);
+        }
         insets.setImmersive(active);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             android.view.WindowInsetsController bars = getWindow().getInsetsController();
@@ -50,6 +53,13 @@ public class DesktopViewerActivity extends Activity {
                 ? android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : ScreenInsets.LIGHT_BARS);
         }
+    }
+
+    private void setViewerFrameRate(int fps) {
+        android.view.WindowManager.LayoutParams params = getWindow().getAttributes();
+        if (params.preferredRefreshRate == fps) return;
+        params.preferredRefreshRate = fps;
+        getWindow().setAttributes(params);
     }
 
     @Override public void onWindowFocusChanged(boolean focus) {
@@ -172,6 +182,11 @@ public class DesktopViewerActivity extends Activity {
                 }
                 @JavascriptInterface public void setActive(boolean active) {
                     runOnUiThread(() -> { if (viewer == view) fullScreen(active); });
+                }
+                @JavascriptInterface public void setTargetFps(int fps) {
+                    runOnUiThread(() -> {
+                        if (viewer == view && immersive) setViewerFrameRate(VideoQuality.frameRate(fps));
+                    });
                 }
                 @JavascriptInterface public void setScreenshotEnabled(boolean enabled) {
                     runOnUiThread(() -> { if (viewer == view) view.setScreenshotEnabled(enabled); });

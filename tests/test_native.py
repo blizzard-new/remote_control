@@ -1,6 +1,7 @@
 """Wire validation and Win32 event encoding, including fractional trackpad input."""
 
 import ctypes
+from io import BytesIO
 import os
 import sys
 import unittest
@@ -12,8 +13,22 @@ from PIL import Image
 
 from native.desktop import Desktop, validate_event
 from native.monitors import Monitor
-from native.screen import _save_windows_screenshot
+from native.screen import PrimaryScreen, _save_windows_screenshot
 from native.windows import Input, WindowsBackend, windows_monitors
+
+
+class CaptureSizeTests(unittest.TestCase):
+    def test_resolution_bounds_both_axes_without_upscaling(self):
+        for source, edge, expected in [
+            ((2560, 1600), 2560, (2304, 1440)),
+            ((1600, 2560), 1920, (1080, 1728)),
+            ((800, 600), 2560, (800, 600)),
+        ]:
+            with self.subTest(source=source, edge=edge):
+                with Image.new("RGB", source) as frame:
+                    jpeg = PrimaryScreen._encode(frame, edge, False)
+                with Image.open(BytesIO(jpeg)) as image:
+                    self.assertEqual(image.size, expected)
 
 
 class WindowsScreenshotTests(unittest.TestCase):

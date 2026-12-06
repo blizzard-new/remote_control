@@ -30,7 +30,7 @@ private actor PrimaryDisplay {
         let width = filter.contentRect.width * pixelsPerPoint
         let height = filter.contentRect.height * pixelsPerPoint
         guard width > 0, height > 0 else { throw CaptureError.unavailable }
-        let scale = min(1, CGFloat(edge) / max(width, height))
+        let scale = min(1, CGFloat(edge) / max(width, height), CGFloat(edge) * 9 / 16 / min(width, height))
         config.width = max(1, Int((width * scale).rounded()))
         config.height = max(1, Int((height * scale).rounded()))
         config.showsCursor = false
@@ -83,7 +83,7 @@ public func captureDisplayJPEG(_ display: UInt32, _ edge: Int32, _ sharp: Int32,
     let result = CaptureResult()
     let task = Task {
         do {
-            result.jpeg = try await PrimaryDisplay.shared.jpeg(display: display, edge: min(3840, max(1, Int(edge))), sharp: sharp != 0)
+            result.jpeg = try await PrimaryDisplay.shared.jpeg(display: display, edge: min(2560, max(1, Int(edge))), sharp: sharp != 0)
             result.status = 0
         } catch {
             let code = error as NSError

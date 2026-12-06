@@ -175,7 +175,7 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
                 .put("control", p.control)
                 .put("name", displayName.get())
                 .put("platform", "Android")
-                .put("qualityControls", true)
+                .put("qualityControls", true).put("maxFps", 120)
                 .put("remembered", remembered)
                 .toString()
                 .getBytes(StandardCharsets.UTF_8));
@@ -458,7 +458,7 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
       edge = VideoQuality.edge(m.optInt("edge", 1920));
       quality = !frameParts ? VideoQuality.LEGACY :
           m.optBoolean("sharp", false) ? VideoQuality.SHARP : VideoQuality.BALANCED;
-      fps = m.optInt("fps", 30) == 60 ? 60 : 30;
+      fps = VideoQuality.frameRate(m.optInt("fps", 30));
     }
     String name, platform = "";
 

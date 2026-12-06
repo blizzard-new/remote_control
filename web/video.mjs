@@ -2,7 +2,13 @@
 export const SINGLE_IMAGE = 340000;
 export const PIECE_BYTES = 220000;
 export const MAX_IMAGE = 8 * 1024 * 1024;
-export const EDGES = [960, 1280, 1920, 2560, 3840];
+export const EDGES = [960, 1280, 1920, 2560];
+export const FRAME_RATES = [30, 60, 120];
+
+// Fit both axes inside the selected 16:9 (or portrait 9:16) bounding box.
+export function videoScale(width, height, edge) {
+  return Math.min(1, edge / Math.max(width, height), edge * 9 / 16 / Math.min(width, height));
+}
 
 export function imagePiece(image, offset, serial) {
   const pixels = image.subarray(offset, offset + PIECE_BYTES);

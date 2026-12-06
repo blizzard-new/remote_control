@@ -69,7 +69,9 @@ class PrimaryScreen:
 
     @staticmethod
     def _encode(image, edge, sharp):
-        image.thumbnail((edge, edge), Image.Resampling.LANCZOS if sharp else Image.Resampling.BILINEAR)
+        short = edge * 9 // 16
+        bounds = (edge, short) if image.width >= image.height else (short, edge)
+        image.thumbnail(bounds, Image.Resampling.LANCZOS if sharp else Image.Resampling.BILINEAR)
         with BytesIO() as out:
             pixels = image if image.mode == "RGB" else image.convert("RGB")
             pixels.save(out, format="JPEG", quality=95 if sharp else 80, subsampling=0 if sharp else 2,

@@ -13,7 +13,7 @@ import socket
 from pathlib import Path
 import secrets
 import subprocess
-from time import monotonic
+from time import monotonic, perf_counter, sleep
 
 from aiohttp import web, WSMsgType
 from native.linux import X11SessionError
@@ -192,8 +192,18 @@ class Room:
 
     async def capture_frame(self, host, fps, edge, sharp, monitor, frame, skip_duplicate):
         try:
-            await asyncio.sleep(max(0, self.last_capture + 1/fps - monotonic()))
-            self.last_capture = monotonic()
+            interval = 1 / fps
+            deadline = self.last_capture + interval
+            delay = deadline - perf_counter()
+            if delay > 0:
+                if os.name == "nt" and fps > 60:
+                    # CPython's Windows sleep uses a high-resolution waitable timer.
+                    await asyncio.to_thread(sleep, delay)
+                else:
+                    await asyncio.sleep(delay)
+            # Preserve sub-millisecond pacing across timer wakeups. A stalled
+            # capture must not create a backlog of deadlines to catch up with.
+            self.last_capture = max(deadline, perf_counter() - min(0.002, interval / 4))
             profile = {"edge": edge, "sharp": sharp}
             if monitor is not None:
                 profile["monitor"] = monitor
@@ -248,9 +258,13 @@ class Room:
                     return
                 if self.frame_task is None or self.frame_task.done():
                     edge = message.get("edge")
-                    if edge not in (960, 1280, 1920, 2560, 3840):
+                    if edge == 3840:  # Legacy viewer requesting its former highest setting.
+                        edge = 2560
+                    if edge not in (960, 1280, 1920, 2560):
                         edge = 1920
-                    fps = 60 if message.get("fps") == 60 else 30
+                    fps = message.get("fps")
+                    if type(fps) is not int or not 30 <= fps <= 120:
+                        fps = 30
                     screen = message.get("screen")
                     monitor = self.monitors.get(screen) if isinstance(screen, str) else None
                     if screen is not None and monitor is None:

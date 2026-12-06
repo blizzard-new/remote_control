@@ -282,7 +282,7 @@ final class PhoneShare implements AutoCloseable {
           for (Channel c : channels.values()) if (c.host.wants(edge, quality)) { wanted = true; break; }
           if (!wanted) continue;
           if (image == null) {
-            double scale = Math.min(1d, edge / (double)Math.max(source.getWidth(),source.getHeight()));
+            double scale = VideoQuality.scale(source.getWidth(), source.getHeight(), edge);
             image = scale == 1 ? source : android.graphics.Bitmap.createScaledBitmap(source,
                 Math.max(1,(int)Math.round(source.getWidth()*scale)), Math.max(1,(int)Math.round(source.getHeight()*scale)), true);
           }

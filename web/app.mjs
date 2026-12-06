@@ -3,13 +3,11 @@ import { attachInput } from "./input.mjs";
 const el = (id) => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("host");
 const isHost = Boolean(token);
-const qualityLevels = {
-  balanced: { width: 1280, height: 720, fps: 30, bitrate: 3_000_000 },
-  clear: { width: 1920, height: 1080, fps: 30, bitrate: 6_000_000 },
-  smooth: { width: 1920, height: 1080, fps: 60, bitrate: 12_000_000 },
-  fast: { width: 2560, height: 1440, fps: 120, bitrate: 40_000_000 },
-  ultra: { width: 3840, height: 2160, fps: 60, bitrate: 50_000_000 },
-};
+function shareProfile() {
+  const width = Number(el("quality").value), height = width * 9 / 16;
+  const fps = Number(el("fps").value);
+  return { width, height, fps, bitrate: Math.round(width * height * fps * 0.096) };
+}
 const entries = new Map();
 let socket = null;
 let stream = null;
@@ -231,7 +229,7 @@ function openSession(firstMessage) {
 }
 
 function qualityConstraints() {
-  const { width, height, fps } = qualityLevels[el("quality").value];
+  const { width, height, fps } = shareProfile();
   return {
     width: { ideal: width, max: width }, height: { ideal: height, max: height },
     frameRate: { ideal: fps, max: fps },
@@ -243,10 +241,11 @@ async function configureSender(entry) {
   if (!sender || entry.pc.signalingState !== "stable") return;
   const parameters = sender.getParameters();
   if (!parameters.encodings?.length) return;
+  const { bitrate, fps } = shareProfile();
   for (const encoding of parameters.encodings) {
     // Only apply encoding limits to the captured video sender.
-    encoding.maxBitrate = qualityLevels[el("quality").value].bitrate;
-    encoding.maxFramerate = qualityLevels[el("quality").value].fps;
+    encoding.maxBitrate = bitrate;
+    encoding.maxFramerate = fps;
   }
   // A browser may support capture constraints without exposing encoder controls.
   await sender.setParameters(parameters).catch(() => {});
@@ -262,7 +261,7 @@ async function startSharing() {
   const attempt = ++displayRequest;
   try {
     // getDisplayMedia forbids max constraints in the initial user-gesture call.
-    const { width, height, fps } = qualityLevels[el("quality").value];
+    const { width, height, fps } = shareProfile();
     const shareAudio = el("share-audio").checked;
     el("share-audio").disabled = true;
     const captured = await navigator.mediaDevices.getDisplayMedia({
@@ -591,18 +590,19 @@ el("start").addEventListener("click", startSharing);
 el("stop").addEventListener("click", () => reset("畫面分享已停止。"));
 el("cancel").addEventListener("click", () => reset());
 el("leave").addEventListener("click", () => reset("已中斷連線。"));
-el("quality").addEventListener("change", async () => {
+async function changeQuality() {
   if (!stream) return;
-  const select = el("quality");
-  select.disabled = true;
+  el("quality").disabled = el("fps").disabled = true;
   try {
     await stream.getVideoTracks()[0].applyConstraints(qualityConstraints());
     await Promise.all([...entries.values()].map(configureSender));
     updateEligibility();
   } catch {
     notice("此畫面來源無法套用選取的品質，已保留瀏覽器可提供的設定。");
-  } finally { select.disabled = false; }
-});
+  } finally { el("quality").disabled = el("fps").disabled = false; }
+}
+el("quality").addEventListener("change", changeQuality);
+el("fps").addEventListener("change", changeQuality);
 el("allow-control").addEventListener("change", () => {
   if (!canControl()) {
     for (const [id, entry] of entries) {

@@ -133,7 +133,7 @@ public class InternetPairTest {
                 view,
                 0,
                 ("\001" + new JSONObject().put("t","request").put("name","tablet")
-                    .put("viewOnly",trusted && !control).put("avc",trusted).put("fps",60).put("edge",1280)).getBytes(UTF8));
+                    .put("viewOnly",trusted && !control).put("avc",trusted).put("fps",120).put("edge",1280)).getBytes(UTF8));
         ws.send(ByteString.of(ByteBuffer.allocate(4 + req.length).putInt(7).put(req).array()));
         if (trusted) {
           byte[] waiting = binary.poll(5,TimeUnit.SECONDS).toByteArray();
@@ -151,7 +151,8 @@ public class InternetPairTest {
           assertEquals(control,accepted.getBoolean("control"));
           assertTrue(host.pending().isEmpty());
           connected.run(ws,view);
-          assertEquals(128060,host.codecProfile());
+          assertEquals(120, host.fps());
+          assertEquals((1280 << 8) | 120, host.codecProfile());
           host.video(false,new byte[]{0,5});
           assertNull(binary.poll(100,TimeUnit.MILLISECONDS));
           host.video(true,new byte[]{1,5});

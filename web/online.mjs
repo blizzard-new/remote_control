@@ -1,5 +1,7 @@
 import {
   EDGES,
+  FRAME_RATES,
+  videoScale,
   SINGLE_IMAGE,
   MAX_IMAGE,
   ImageAssembly,
@@ -650,7 +652,7 @@ async function connectRelay(s) {
           jpegWindow: true,
           screenRequest: !!window.PhoneDevices,
           ...(s.resume?.length ? { resume: s.resume.map((r) => r.offer) } : {}),
-          ...profile(),
+          ...profile(null, 60),
           name: $("name").value.trim() || defaultName,
           platform,
         });
@@ -966,7 +968,10 @@ async function connectRelay(s) {
           };
           window.ViewerScreen?.setScreenshotEnabled?.(true);
         }
-        $("quality-compat").hidden = m.qualityControls === true;
+        p.maxFps = m.maxFps === 120 ? 120 : 60;
+        p.qualityControls = m.qualityControls === true;
+        if (profile().fps > 60 && p.maxFps === 120)
+          s.relay.json(p.id, { t: "quality", ...profile(), avc: false });
         $("view-mode").hidden = p.control;
         $("ask-control").hidden =
           p.control || p.platform !== "Android" || !s.pair || !m.remembered;
@@ -991,6 +996,7 @@ async function connectRelay(s) {
                 : "仍在等候對方裝置的畫面。";
         }, 5000);
         mobileView(true);
+        updateQualityNotice(p);
         canvas.focus({ preventScroll: true });
         renderConnections();
         say(
@@ -1114,7 +1120,7 @@ function paint(s, p, image, w, h, format) {
     typeof EncodedVideoChunk === "function"
   ) {
     p.avcRequested = true;
-    s.relay.json(p.id, { t: "quality", ...profile(), avc: true });
+    s.relay.json(p.id, { t: "quality", ...profile(null, p.maxFps), avc: true });
     p.avcTimer = setTimeout(() => compatibleVideo(s, p), 5000);
   }
   s.format = { avc: "H.264", direct: "直連 WebRTC", jpeg: "中繼 JPEG" }[format];
@@ -1204,6 +1210,7 @@ function request(s, p, name) {
         windowsScreenshots: s.windowsScreenshots,
         remembered,
         qualityControls: true,
+        maxFps: 120,
         screens: s.screens,
         screen: p.screen,
         name: $("name").value.trim() || defaultName,
@@ -1383,7 +1390,7 @@ async function direct(s, p, offer) {
           }
         }
         if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw);
-        else setTimeout(draw, 40);
+        else requestAnimationFrame(draw);
       };
       draw();
     };
@@ -1426,7 +1433,7 @@ function compatibleVideo(s, p) {
   clearTimeout(p.avcTimer);
   p.noAVC = true;
   if (p.decoder && p.decoder.state !== "closed") p.decoder.close();
-  s.relay.json(p.id, { t: "quality", ...profile(), avc: false });
+  s.relay.json(p.id, { t: "quality", ...profile(null, p.maxFps), avc: false });
 }
 async function receiveJpeg(s, p, data) {
   if (p.painting) {
@@ -1567,20 +1574,28 @@ navigatorButton.onkeydown = (event) => {
   event.preventDefault();
   viewport.scrollBy(direction[0] * viewport.clientWidth / 2, direction[1] * viewport.clientHeight / 2);
 };
-function profile(values) {
+function profile(values, maxFps = 120) {
   const edge = Number(values ? values.edge : $("quality").value);
   const fps = Number(values ? values.fps : $("fps").value);
   const sharp = values
     ? values.sharp === true
     : $("detail-quality").value === "sharp";
   return {
-    edge: EDGES.includes(edge) ? edge : 1920,
+    edge: edge === 3840 ? 2560 : EDGES.includes(edge) ? edge : 1920,
     sharp,
-    fps: fps === 60 ? 60 : 30,
+    fps: FRAME_RATES.includes(fps) ? Math.min(maxFps, fps) : 30,
   };
 }
+function updateQualityNotice(peer) {
+  const limited = profile().fps > peer.maxFps;
+  const notice = $("quality-compat");
+  notice.hidden = peer.qualityControls && !limited;
+  notice.textContent = limited ? "已向舊版分享端要求 60 fps。將分享端更新至 0.5.14 即可選用 120 fps。"
+    : "舊版分享端僅支援部分畫質設定。請參考下方實收尺寸。";
+  window.ViewerScreen?.setTargetFps?.(profile(null, peer.maxFps).fps);
+}
 for (const [id, key, defaultValue] of [
-  ["quality", "edge", 3840],
+  ["quality", "edge", 2560],
   ["detail-quality", "detail", "sharp"],
   ["fps", "fps", 30],
 ]) {
@@ -1589,12 +1604,13 @@ for (const [id, key, defaultValue] of [
     localStorage.getItem("rc-video-" + key) || String(defaultValue);
   if (!select.value) select.value = String(defaultValue);
   select.onchange = () => {
-    const settings = profile();
     localStorage.setItem("rc-video-" + key, select.value);
     if (viewerSession)
       for (const peer of viewerSession.peers.values())
         if (peer.approved) {
           const s = viewerSession;
+          const settings = profile(null, peer.maxFps);
+          updateQualityNotice(peer);
           const avc = !!peer.avcRequested && !peer.noAVC;
           if (avc) {
             clearTimeout(peer.avcTimer);
@@ -1607,8 +1623,8 @@ for (const [id, key, defaultValue] of [
 async function tuneSender(s, p) {
   if (!p.sender || !p.profile || !s.hasFrame || p.tuning) return;
   const { edge, fps, sharp } = p.profile,
-    size = Math.max(s.source.width, s.source.height);
-  const key = [edge, fps, sharp, size].join("/");
+    scale = videoScale(s.source.width, s.source.height, edge);
+  const key = [edge, fps, sharp, s.source.width, s.source.height].join("/");
   if (p.tuned === key) return;
   try {
     p.tuning = true;
@@ -1617,13 +1633,13 @@ async function tuneSender(s, p) {
     params.degradationPreference = sharp ? "maintain-resolution" : "balanced";
     Object.assign(params.encodings[0], {
       maxFramerate: fps,
-      scaleResolutionDownBy: Math.max(1, size / edge),
+      scaleResolutionDownBy: 1 / scale,
       maxBitrate: Math.min(
         48000000,
         Math.round(
           s.source.width *
             s.source.height *
-            Math.min(1, edge / size) ** 2 *
+            scale ** 2 *
             fps *
             (sharp ? 0.23 : 0.115),
         ),
@@ -1656,7 +1672,7 @@ function nextFrame(s) {
   const now = performance.now();
   s.captureEdge = Math.max(...settings.map((p) => p.edge));
   s.captureSharp = settings.some((p) => p.sharp);
-  s.captureFps = Math.min(60, screens.length * Math.max(...settings.map((p) => p.fps)));
+  s.captureFps = Math.min(120, screens.length * Math.max(...settings.map((p) => p.fps)));
   s.local.send(
     JSON.stringify({
       type: "primary-frame",
@@ -1741,7 +1757,7 @@ function updateHostScreens(s, screens) {
 function startCapture(s) {
   const source = (s.source = document.createElement("canvas"));
   source.width = source.height = 2;
-  s.stream = source.captureStream?.(60);
+  s.stream = source.captureStream?.(120);
   const track = s.stream?.getVideoTracks()[0];
   const fallback = document.createElement("canvas");
   const sizeLimit = (p) => p.frameParts ? MAX_IMAGE : SINGLE_IMAGE;
@@ -1771,6 +1787,7 @@ function startCapture(s) {
         }
         if (track && "contentHint" in track) track.contentHint = s.captureSharp ? "detail" : "motion";
         source.getContext("2d").drawImage(image, 0, 0);
+        track?.requestFrame?.();
         for (const p of peers) tuneSender(s, p);
       }
       const encoded = new Map();
@@ -1783,7 +1800,7 @@ function startCapture(s) {
             jpeg = data;
           } else {
             image ??= await decodeJpeg(data);
-            const scale = Math.min(1, edge / Math.max(image.width, image.height));
+            const scale = videoScale(image.width, image.height, edge);
             if (scale === 1 && sharp === s.captureSharp && data.byteLength <= limit) {
               jpeg = data;
             } else {

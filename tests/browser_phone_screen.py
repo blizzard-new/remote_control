@@ -183,12 +183,12 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
         for y in range(25, 1760, 44):
             draw.text((32, y), f"{y:04}   Desktop scrolling fixture", fill="#1f3456")
         # Scroll a viewport over a taller document so newly exposed rows must travel.
-        images = [source.crop((0, y, 2560, y + 1600)) for y in range(0, 161, 32)]
+        images = [source.crop((0, y, 2560, y + 1440)) for y in range(0, 161, 32)]
         frames = {
             (edge, sharp): [PrimaryScreen._encode(image.copy(), edge, sharp) for image in images]
-            for edge, sharp in [(3840, True), (1920, True)]
+            for edge, sharp in [(2560, True), (1920, True)]
         }
-        self.assertGreater(len(frames[3840, True][0]), 500000)
+        self.assertGreater(len(frames[2560, True][0]), 500000)
 
         class ScrollingScreen(Screen):
             position = 0
@@ -265,8 +265,8 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 packets = await laptop.evaluate("window.relayFrames")
                 patches = [size for marker, size in packets if marker == 0x55]
                 self.assertTrue(patches, packets[:12])
-                self.assertLess(max(patches), len(frames[3840, True][0]) // 5)
-                print(f"Full JPEG {len(frames[3840, True][0]):,} bytes; largest row update {max(patches):,} bytes.", flush=True)
+                self.assertLess(max(patches), len(frames[2560, True][0]) // 5)
+                print(f"Full JPEG {len(frames[2560, True][0]):,} bytes; largest row update {max(patches):,} bytes.", flush=True)
                 self.assertFalse(native.wheel.empty())
                 await expect(page.locator("#smooth-scroll")).to_have_count(0)
                 await page.locator("#quality").evaluate("""(field) => {
@@ -499,7 +499,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
     async def test_phone_receives_the_requested_desktop_detail_and_resolution(self):
         # Small colored stems are sensitive to chroma subsampling. The textured area
         # makes even a single source image larger than one deployed relay packet.
-        source = Image.new("RGB", (2560, 1600), "white")
+        source = Image.new("RGB", (2560, 1440), "white")
         source.paste(Image.effect_noise((1500, 1400), 75).convert("RGB"), (900, 120))
         drawn = ImageDraw.Draw(source)
         sample = (32, 32, 288, 96)
@@ -544,7 +544,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 await phone.locator("#action-view").click()
                 await phone.wait_for_function("() => document.querySelector('#picture').width === 2560", timeout=30000)
                 await phone.locator("#video-menu summary").click()
-                await expect(phone.locator("#stats")).to_contain_text("2560 × 1600")
+                await expect(phone.locator("#stats")).to_contain_text("2560 × 1440")
                 read = """() => {
                     const sample = document.createElement('canvas');
                     sample.width = 256;
@@ -561,7 +561,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 def text_error(image):
                     return sum(ImageStat.Stat(ImageChops.difference(source.crop(sample), image)).mean)/3
                 sharp_pixels = await sample_image()
-                self.assertGreater(len(encoded[3840, True]), 340000)
+                self.assertGreater(len(encoded[2560, True]), 340000)
                 await phone.locator("#detail-quality").select_option("balanced")
                 await desktop.wait_for_function("() => window.testCaptureRequest?.sharp === false")
                 async with asyncio.timeout(25):
@@ -570,12 +570,21 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                         if text_error(standard_pixels) > text_error(sharp_pixels) + 2:
                             break
                         await asyncio.sleep(0.1)
+                await phone.locator("#fps").select_option("120")
+                await desktop.wait_for_function("() => window.testCaptureRequest?.fps === 120 && window.testCaptureRequest.edge === 2560")
+                await phone.locator("#quality").select_option("1920")
+                await desktop.wait_for_function("() => window.testCaptureRequest?.fps === 120 && window.testCaptureRequest.edge === 1920")
+                await phone.wait_for_function("() => document.querySelector('#picture').height === 1080")
+                await phone.locator("#fps").select_option("30")
+                await phone.locator("#quality").select_option("2560")
+                await desktop.wait_for_function("() => window.testCaptureRequest?.fps === 30 && window.testCaptureRequest.edge === 2560")
+                await phone.wait_for_function("() => document.querySelector('#picture').height === 1440")
                 await phone.locator("#quality").select_option("1280")
                 await phone.locator("#fps").select_option("60")
                 await desktop.wait_for_function("() => window.testCaptureRequest?.fps === 60 && window.testCaptureRequest.edge === 1280")
                 await phone.wait_for_function("() => document.querySelector('#picture').width === 1280", timeout=20000)
-                self.assertEqual(await phone.locator("#picture").evaluate("c=>c.height"), 800)
-                await expect(phone.locator("#stats")).to_contain_text("1280 × 800")
+                self.assertEqual(await phone.locator("#picture").evaluate("c=>c.height"), 720)
+                await expect(phone.locator("#stats")).to_contain_text("1280 × 720")
                 await expect(phone.locator("#stats")).to_contain_text("fps · 中繼 JPEG")
-                print(f"Desktop JPEG {len(encoded[3840, True]):,} bytes, decoded 2560x1600 to 1280x800. "
+                print(f"Desktop JPEG {len(encoded[2560, True]):,} bytes, decoded 2560x1440 to 1280x720. "
                       f"Colored-text mean error {text_error(sharp_pixels):.2f} clear vs {text_error(standard_pixels):.2f} standard.")

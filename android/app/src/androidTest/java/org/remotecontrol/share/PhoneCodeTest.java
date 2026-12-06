@@ -133,9 +133,9 @@ public class PhoneCodeTest {
         File fixture = new File(context.getCacheDir(), "verified-phone-screen.jpg");
         android.util.DisplayMetrics metrics = CaptureService.screenMetrics(context);
         int sourceEdge = Math.max(metrics.widthPixels, metrics.heightPixels);
-        visiblePhoneFrame(viewer, Math.min(960, sourceEdge));
-        viewer.quality(3840, 60);
-        byte[] frame = visiblePhoneFrame(viewer, Math.min(3840, sourceEdge));
+        visiblePhoneFrame(viewer, (int)Math.round(sourceEdge * VideoQuality.scale(metrics.widthPixels, metrics.heightPixels, 960)));
+        viewer.quality(2560, 120);
+        byte[] frame = visiblePhoneFrame(viewer, (int)Math.round(sourceEdge * VideoQuality.scale(metrics.widthPixels, metrics.heightPixels, 2560)));
         if (sourceEdge >= 1280 && Math.min(metrics.widthPixels, metrics.heightPixels) >= 800)
           assertTrue("Detailed mobile image traversed multiple encrypted relay packets", viewer.receivedParts);
         try (FileOutputStream file = new FileOutputStream(fixture)) {

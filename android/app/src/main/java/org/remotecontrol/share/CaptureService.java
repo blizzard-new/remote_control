@@ -273,7 +273,7 @@ public final class CaptureService extends Service {
                 try {
                     encoder=AvcEncoder.open(sourceWidth,sourceHeight,worker,internet::video,
                         error -> worker.post(() -> { if (codecProfile==selected && !destroyed) {failedProfile=selected; changeSize(rawWidth,rawHeight);} }),
-                        (wanted & ~VideoQuality.SHARP_BIT) / 100, (wanted & ~VideoQuality.SHARP_BIT) % 100,
+                        (wanted & ~VideoQuality.SHARP_BIT) >> 8, wanted & 255,
                         (wanted & VideoQuality.SHARP_BIT) != 0);
                     int dpi=Math.max(1,Math.round(getResources().getDisplayMetrics().densityDpi * encoder.width/(float)sourceWidth));
                     attachSurface(encoder.width,encoder.height,dpi,encoder.surface);
@@ -306,7 +306,7 @@ public final class CaptureService extends Service {
         // A static app may not redraw after Android replaces the projection surface.
         // Keep one full-detail capture and encode the latest pixels at each viewer's size.
         int edge = internet == null ? 1280 : VideoQuality.MAX_EDGE;
-        double scale = Math.min(1, edge / (double)Math.max(sourceWidth, sourceHeight));
+        double scale = VideoQuality.scale(sourceWidth, sourceHeight, edge);
         int w = Math.max(1, (int) Math.round(sourceWidth * scale));
         int h = Math.max(1, (int) Math.round(sourceHeight * scale));
         if (reader != null && reader.getWidth() == w && reader.getHeight() == h) return;
@@ -317,7 +317,8 @@ public final class CaptureService extends Service {
             if (current == reader && !scheduled && !destroyed) {
                 scheduled = true;
                 // Acquire the newest frame at the deadline, keeping memory and slow clients bounded.
-                long period = internet == null ? (server.viewers() > 0 ? 84 : 500) : (internet.fps() == 60 ? 16 : internet.fps() == 30 ? 33 : 500);
+                int fps = internet == null ? (server.viewers() > 0 ? 12 : 0) : internet.fps();
+                long period = fps > 0 ? 1000 / fps : 500;
                 worker.postAtTime(this::encodeFrame, Math.max(SystemClock.uptimeMillis(), lastFrame + period));
             }
         }, worker);

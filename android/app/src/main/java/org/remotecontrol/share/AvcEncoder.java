@@ -29,11 +29,11 @@ final class AvcEncoder implements AutoCloseable {
                            Consumer<String> failed, int edge, int fps, boolean sharp) {
         MediaCodecList codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
         RuntimeException last = null;
-        for (int candidate : new int[]{3840, 2560, 1920, 1280, 960}) {
+        for (int candidate : new int[]{2560, 1920, 1280, 960}) {
             if (candidate > edge) continue;
             // Keep native text detail through JPEG if hardware cannot encode this size.
             if (sharp && candidate < Math.min(edge, Math.max(sourceWidth, sourceHeight))) break;
-            double scale = Math.min(1d, candidate / (double)Math.max(sourceWidth, sourceHeight));
+            double scale = VideoQuality.scale(sourceWidth, sourceHeight, candidate);
             int w = dimension(sourceWidth * scale);
             int h = dimension(sourceHeight * scale);
             MediaFormat format = MediaFormat.createVideoFormat("video/avc", w, h);
