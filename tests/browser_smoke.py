@@ -298,7 +298,10 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     edit("deleteContentBackward", cancelable);
                     edit("deleteContentForward", cancelable);
                   }
+                  field.dispatchEvent(new CustomEvent("remote-delete", {detail:-3}));
+                  field.dispatchEvent(new CustomEvent("remote-delete", {detail:2}));
                   field.dispatchEvent(new CompositionEvent("compositionstart"));
+                  field.dispatchEvent(new CustomEvent("remote-delete", {detail:-1}));
                   edit("deleteContentBackward", true);
                   field.dispatchEvent(new CompositionEvent("compositionend"));
                 }""")
@@ -310,8 +313,8 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                         if e["kind"] == "key":
                             if e["code"] == "Tab" and not e["down"]: break
                             if e["code"] != "Tab": edits.append((e["code"], e["down"]))
-                self.assertEqual(edits, [(code, down) for code in ["Backspace", "Delete"] * 2
-                                         for down in (True, False)])
+                expected_keys = ["Backspace", "Delete"] * 2 + ["Backspace"] * 3 + ["Delete"] * 2
+                self.assertEqual(edits, [(code, down) for code in expected_keys for down in (True, False)])
                 await viewer.keyboard.press("Escape")
                 handle = viewer.locator("#viewer-tools-toggle")
                 await expect(handle).to_have_attribute("aria-expanded", "false")

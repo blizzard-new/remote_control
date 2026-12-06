@@ -48,30 +48,30 @@ final class TrackpadWebView extends WebView {
 
     @Override public InputConnection onCreateInputConnection(EditorInfo info) {
         InputConnection base = super.onCreateInputConnection(info);
-        if (base == null || !origin.equals("https://appassets.androidplatform.net")) return base;
+        if (base == null || !"https://appassets.androidplatform.net".equals(origin)) return base;
         return new InputConnectionWrapper(base, false) {
             // A keyboard can start composition and delete a candidate in one IME batch,
             // before the corresponding DOM compositionstart reaches the Java bridge.
-            private boolean composing;
+            private int composingToken;
             @Override public boolean setComposingText(CharSequence text, int position) {
-                composing = text != null && text.length() > 0;
+                composingToken = text != null && text.length() > 0 ? remoteEditorToken : 0;
                 return super.setComposingText(text, position);
             }
             @Override public boolean setComposingRegion(int start, int end) {
-                composing = start != end;
+                composingToken = start != end ? remoteEditorToken : 0;
                 return super.setComposingRegion(start, end);
             }
             @Override public boolean finishComposingText() {
-                composing = false;
+                composingToken = 0;
                 return super.finishComposingText();
             }
             @Override public boolean commitText(CharSequence text, int position) {
-                composing = false;
+                composingToken = 0;
                 return super.commitText(text, position);
             }
             private boolean remoteDelete(int before, int after) {
                 int token = remoteEditorToken;
-                if (token == 0 || composing || before < 0 || after < 0 ||
+                if (token == 0 || token == composingToken || before < 0 || after < 0 ||
                         (before == 0) == (after == 0) || Math.max(before, after) > 128) return false;
                 // The remote document owns the real caret. Editing WebView's tiny placeholder
                 // instead lets Chromium overwrite its restored selection at the end of the batch.
