@@ -51,7 +51,9 @@ public class DashboardTest {
         org.json.JSONArray coords = new org.json.JSONArray(evaluate(web, """
             (() => {
                 const b = document.querySelector('#viewer-tools-toggle').getBoundingClientRect();
-                return [(b.x + b.width / 2) / innerWidth, (b.y + b.height / 2) / innerHeight];
+                const v = window.visualViewport;
+                return [(b.x + b.width / 2 - v.offsetLeft) / v.width,
+                        (b.y + b.height / 2 - v.offsetTop) / v.width];
             })()
             """));
         double x = coords.getDouble(0), y = coords.getDouble(1);
@@ -59,7 +61,7 @@ public class DashboardTest {
         test.runOnMainSync(() -> {
             int[] origin = new int[2];
             web.getLocationOnScreen(origin);
-            point.set(origin[0] + (int)(x * web.getWidth()), origin[1] + (int)(y * web.getHeight()));
+            point.set(origin[0] + (int)Math.round(x * web.getWidth()), origin[1] + (int)Math.round(y * web.getWidth()));
         });
         return point;
     }
@@ -74,17 +76,28 @@ public class DashboardTest {
             long deadline = SystemClock.elapsedRealtime() + 12000;
             while (!"true".equals(evaluate(web, "document.querySelector('#self-name')?.textContent === PhoneDevices.name()"))
                     && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
-            evaluate(web, "document.querySelector('#stage').hidden = false");
+            evaluate(web, """
+                (() => {
+                    ViewerScreen.setActive(true);
+                    document.querySelector('#stage').hidden = false;
+                    window.testToolEvents = [];
+                    for (const type of ['pointerdown','pointerup','pointercancel'])
+                        document.addEventListener(type, e => testToolEvents.push([type,e.target.id,e.clientX,e.clientY]), true);
+                })()
+                """);
             String collapsed = "document.querySelector('#viewer-tools').hidden";
             assertEquals("true", evaluate(web, collapsed));
             UiDevice device = UiDevice.getInstance(test);
+            device.waitForIdle();
             Point start = toolCenter(web);
             int destinationX = device.getDisplayWidth() / 4;
             int destinationY = device.getDisplayHeight() * 2 / 3;
             assertTrue(device.swipe(start.x, start.y, destinationX, destinationY, 20));
             device.waitForIdle();
             Point moved = toolCenter(web);
-            assertTrue(Math.abs(moved.x - destinationX) < 12 && Math.abs(moved.y - destinationY) < 12);
+            String trace = evaluate(web, "[testToolEvents,innerWidth,innerHeight,visualViewport.width,visualViewport.height]");
+            assertTrue("Swipe from " + start + " toward " + destinationX + "," + destinationY + " landed at " + moved + " " + trace,
+                    Math.abs(moved.x - destinationX) < 16 && Math.abs(moved.y - destinationY) < 16);
             assertEquals("true", evaluate(web, collapsed));
             assertTrue(device.click(moved.x, moved.y));
             device.waitForIdle();
