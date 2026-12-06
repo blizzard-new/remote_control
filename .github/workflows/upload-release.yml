@@ -14,8 +14,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_ID: '47653333756'
-      SOURCE_SHA: 60d49980d7ad9f2d413897e98ce7fb557a75341d
+      BUILD_ID: '47653885661'
+      SOURCE_SHA: 09abc03b4bef348f3dda3072410308501812a569
     steps:
       - uses: actions/checkout@v4
       - name: Check build and draft target
@@ -35,7 +35,7 @@ jobs:
           gh release view v0.5.16 --json isDraft,targetCommitish | jq -e --arg sha "$SOURCE_SHA" '.isDraft and .targetCommitish == $sha'
       - uses: actions/download-artifact@v4
         with:
-          run-id: 47653333756
+          run-id: 47653885661
           github-token: ${{ github.token }}
           path: build-artifacts
       - name: Assemble and checksum downloads
