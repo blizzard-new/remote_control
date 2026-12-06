@@ -77,7 +77,7 @@ export function tapKey(send, code) {
 // beforeinput can leave Android's InputConnection believing the buffer is empty.
 export function bindRemoteEditor(field, {onKey, onText, onEscape}) {
   const anchor = "\u200b";
-  let composing = false, compositionTimer, editorGeneration = 0;
+  let composing = false, compositionTimer, caretTimer, editorGeneration = 0;
   function syncAndroidEditor() {
     const bridge = field.ownerDocument.defaultView.ViewerScreen;
     if (!bridge?.setRemoteEditor) return;
@@ -145,8 +145,16 @@ export function bindRemoteEditor(field, {onKey, onText, onEscape}) {
       return;
     }
     reset();
+    // Some WebViews apply the IME's final selection after dispatching input.
+    clearTimeout(caretTimer);
+    caretTimer = setTimeout(() => {
+      if (field.ownerDocument.activeElement === field && !composing && !field.hidden &&
+          field.value === anchor + anchor) field.setSelectionRange(1, 1);
+    }, 0);
   });
+  if (field.ownerDocument.activeElement === field) syncAndroidEditor();
   return {reset, clear() {
+    clearTimeout(caretTimer);
     clearTimeout(compositionTimer);
     composing = false;
     field.value = '';

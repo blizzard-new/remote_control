@@ -43,7 +43,7 @@ final class TrackpadWebView extends WebView {
     }
 
     void setRemoteEditorToken(int token) {
-        remoteEditorToken = committed && DesktopOrigin.matches(origin, getUrl()) ? token : 0;
+        remoteEditorToken = token;
     }
 
     @Override public InputConnection onCreateInputConnection(EditorInfo info) {
@@ -77,7 +77,7 @@ final class TrackpadWebView extends WebView {
                 // instead lets Chromium overwrite its restored selection at the end of the batch.
                 int count = after - before;
                 return post(() -> {
-                    if (remoteEditorToken != token || !hasWindowFocus() || !DesktopOrigin.matches(origin, getUrl())) return;
+                    if (remoteEditorToken != token || !committed || !hasWindowFocus() || !DesktopOrigin.matches(origin, getUrl())) return;
                     evaluateJavascript("document.activeElement?.dataset.remoteEditor === '" + token +
                             "' && document.activeElement.dispatchEvent(new CustomEvent('remote-delete',{detail:" + count + "}))", null);
                 });

@@ -119,8 +119,10 @@ public class DashboardTest {
         try {
             WebView web = findWebView(home.findViewById(android.R.id.content));
             long deadline = SystemClock.elapsedRealtime() + 10000;
-            while (!"true".equals(evaluate(web, "document.body?.dataset.page === 'devices'")) &&
+            String ready = "document.querySelector('#self-name')?.textContent === PhoneDevices.name()";
+            while (!"true".equals(evaluate(web, ready)) &&
                     SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+            assertEquals("true", evaluate(web, ready));
             assertEquals("true", evaluate(web, """
                 (() => {
                     ViewerScreen.setActive(true);
@@ -154,6 +156,8 @@ public class DashboardTest {
             }
             // Exercise the same InputConnection method that Android keyboards use
             // when repeating deletion, including the forward-delete direction.
+            assertEquals(evaluate(web, "[typeof ViewerScreen.setRemoteEditor, location.href, document.activeElement.id]"),
+                    "true", evaluate(web,"Number(document.activeElement.dataset.remoteEditor) > 0"));
             AtomicReference<android.view.inputmethod.InputConnection> connection = new AtomicReference<>();
             test.runOnMainSync(() -> connection.set(web.onCreateInputConnection(new android.view.inputmethod.EditorInfo())));
             assertNotNull(connection.get());
@@ -172,7 +176,7 @@ public class DashboardTest {
                 String expectedCount = String.valueOf(i + 1);
                 while (!expectedCount.equals(evaluate(web, "editRequests.length")) &&
                        SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(40);
-                assertEquals(evaluate(web, "[editEvents,editRequests,document.activeElement.value.length,document.activeElement.selectionStart]"),
+                assertEquals(evaluate(web, "[editEvents,editRequests,document.activeElement.value.length,document.activeElement.selectionStart,document.activeElement.dataset.remoteEditor]"),
                         expectedCount, evaluate(web, "editRequests.length"));
             }
             assertEquals("true", evaluate(web, "editRequests.every((v,i) => v === (i < 3 ? 'deleteContentBackward' : 'deleteContentForward'))"));
