@@ -49,9 +49,9 @@ test('hardware wheels retain two-dimensional fractional movement and apply line 
   wheel(2, 0.5, -1);
   assert.equal(wheel(0, 0, 100, 99).defaultPrevented, false);
   assert.deepEqual(sent, [
-    { kind: 'wheel', dx: 0.25, dy: -0.125, x: 0.25, y: 0.5 },
-    { kind: 'wheel', dx: -48, dy: 72, x: 0.25, y: 0.5 },
-    { kind: 'wheel', dx: 200, dy: -200, x: 0.25, y: 0.5 }
+    { kind: 'wheel', precise: true, dx: 0.25, dy: -0.125, x: 0.25, y: 0.5 },
+    { kind: 'wheel', precise: false, dx: -48, dy: 72, x: 0.25, y: 0.5 },
+    { kind: 'wheel', precise: false, dx: 200, dy: -200, x: 0.25, y: 0.5 }
   ]);
   assert.equal(wheelPixels({ deltaX: NaN, deltaY: 0, deltaMode: 0 }, pictureBounds(video)), null);
   stop();
@@ -68,7 +68,7 @@ test('a two-finger touchscreen scroll sends no click, including when the first f
   pointer('pointerup', 1, 101, 196);
   pointer('pointermove', 2, 202, 195);
   pointer('pointerup', 2, 202, 195);
-  assert.deepEqual(sent, Array(2).fill({ kind: 'wheel', dx: -0.5, dy: 2, x: 0.375, y: 0.5 }));
+  assert.deepEqual(sent, Array(2).fill({ kind: 'wheel', precise: true, dx: -0.5, dy: 2, x: 0.375, y: 0.5 }));
   pointer('pointerdown', 3, 100, 200);
   pointer('pointerup', 3, 100, 200);
   assert.deepEqual(sent.slice(2), [true, false].map(down => ({ kind: 'button', button: 0, down, x: 0.25, y: 0.5 })));
@@ -113,6 +113,25 @@ test('loss of focus, visibility, capture and authorization release inputs', () =
   assert.equal(video.style.touchAction, '');
 });
 
+test('held deletion follows controller repeat events and stops on release or focus loss', () => {
+  for (const code of ['Delete', 'Backspace']) {
+    const {video, sent, stop} = setup();
+    const press = repeat => event(video, 'keydown', {code, key:code, repeat});
+    press(false);
+    press(true);
+    press(true);
+    event(video, 'keyup', {code});
+    const tap = [true, false].map(down => ({kind:'key', code, down}));
+    assert.deepEqual(sent, [...tap, ...tap, ...tap]);
+    press(false);
+    event(video, 'blur');
+    press(true);
+    event(video, 'keyup', {code});
+    assert.deepEqual(sent.slice(6), [...tap, {kind:'release'}]);
+    stop();
+  }
+});
+
 test('Android native scroll is consumed only on the authorized picture and preserves fractional axes', () => {
   const { doc, video, sent, stop } = setup();
   const win = doc.defaultView;
@@ -121,7 +140,7 @@ test('Android native scroll is consumed only on the authorized picture and prese
   doc.elementFromPoint = () => video;
   const wheel = win.remoteControlAndroidWheel;
   assert.equal(wheel(0.25, 0.5, -0.25 / 400, 0.75 / 400), true);
-  assert.deepEqual(sent.pop(), { kind: 'wheel', dx: -0.25, dy: 0.75, x: 0.25, y: 0.5 });
+  assert.deepEqual(sent.pop(), { kind: 'wheel', precise: true, dx: -0.25, dy: 0.75, x: 0.25, y: 0.5 });
   assert.equal(wheel(0.25, 0.05, 0, 0.5), false); // letterbox
   assert.equal(wheel(1.1, 0.5, 1, 0), false);
   assert.equal(wheel(0.25, 0.5, NaN, 0.5), false);
@@ -130,7 +149,7 @@ test('Android native scroll is consumed only on the authorized picture and prese
   win.visualViewport = { width: 200, height: 200, offsetLeft: 50, offsetTop: 100 };
   doc.elementFromPoint = (x, y) => x === 150 && y === 200 ? video : null;
   assert.equal(wheel(0.5, 0.5, 0.5 / 200, -0.25 / 200), true);
-  assert.deepEqual(sent.pop(), { kind: 'wheel', dx: 0.5, dy: -0.25, x: 0.375, y: 0.5 });
+  assert.deepEqual(sent.pop(), { kind: 'wheel', precise: true, dx: 0.5, dy: -0.25, x: 0.375, y: 0.5 });
   doc.elementFromPoint = () => ({}); // Overlay owns the event.
   assert.equal(wheel(0.5, 0.5, 1, 1), false);
   doc.elementFromPoint = () => video;

@@ -222,7 +222,8 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                     const send = Relay.prototype.sendImage;
                     window.relayFrames = [];
                     Relay.prototype.sendImage = function(id, bytes, ...options) {
-                        window.relayFrames.push([bytes[0], bytes.length]);
+                        const ref = bytes[0] === 0x55 ? new DataView(bytes.buffer, bytes.byteOffset).getUint32(4) : 0;
+                        window.relayFrames.push([bytes[0], bytes.length, ref]);
                         return send.call(this, id, bytes, ...options);
                     };
                     const original = window.createImageBitmap;
@@ -264,7 +265,8 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(len(full), 3)
                 self.assertEqual(set(full), {2560})
                 packets = await laptop.evaluate("window.relayFrames")
-                patches = [size for marker, size in packets if marker == 0x55]
+                patches = [size for marker, size, _ in packets if marker == 0x55]
+                self.assertGreater(len({ref for marker, _, ref in packets if marker == 0x55}), 1)
                 self.assertTrue(patches, packets[:12])
                 self.assertLess(max(patches), len(frames[2560, True][0]) // 5)
                 print(f"Full JPEG {len(frames[2560, True][0]):,} bytes; largest row update {max(patches):,} bytes.", flush=True)

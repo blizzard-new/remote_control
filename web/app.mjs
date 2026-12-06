@@ -1,4 +1,4 @@
-import { attachInput } from "./input.mjs";
+import { attachInput, paceInput } from "./input.mjs";
 
 const el = (id) => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("host");
@@ -310,38 +310,22 @@ function wireChannel(entry, channel) {
       transmit({ kind: "privacyState", copy: capabilities.copy === true, supported: Boolean(entry.allowPrivacy), enabled: privacy });
       renderHost();
     } else {
-      // Coalesce high-polling mice and high-resolution touchpads without
-      // rounding fractional wheel deltas or reordering clicks and key presses.
-      let queued = null;
-      let timer;
-      function flush() {
-        clearTimeout(timer);
-        if (queued) transmit(queued);
-        queued = null;
-      }
+      const pacer = paceInput(event => {
+        if (event.kind !== "move" || channel.bufferedAmount <= 64 * 1024) transmit(event);
+      });
       entry.copyContext = ++copySerial;
       entry.copySelection = () => {
         if (!entry.canCopy) return;
-        flush();
         entry.copyContext = ++copySerial;
-        transmit({kind: "copy", copyContext: entry.copyContext, copySerial: entry.copyContext});
+        pacer.push({kind: "copy", copyContext: entry.copyContext, copySerial: entry.copyContext});
         el("screen").focus({preventScroll: true});
       };
       const detach = attachInput(el("screen"), (event) => {
         if (entry.canCopy && event.kind === "button" && event.down && (event.button === 0 || event.button === 2))
           event = {...event, copyContext: entry.copyContext};
-        const continuous = event.kind === "move" || event.kind === "wheel";
-        if (!continuous || queued?.kind !== event.kind) flush();
-        if (!continuous) { transmit(event); return; }
-        if (event.kind === "move" && channel.bufferedAmount > 64 * 1024) return;
-        if (!queued) timer = setTimeout(flush, 12);
-        if (queued && event.kind === "wheel") {
-          queued = { ...event, dx: queued.dx + event.dx, dy: queued.dy + event.dy };
-        } else {
-          queued = event;
-        }
+        pacer.push(event);
       });
-      entry.dropInput = () => { detach(); clearTimeout(timer); queued = null; };
+      entry.dropInput = () => { detach(); pacer.cancel(); };
       el("input-hint").hidden = false;
     }
   };

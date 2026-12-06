@@ -75,7 +75,7 @@ class NativeInputTests(unittest.TestCase):
         self.native = WindowsBackend.__new__(WindowsBackend)
         self.native._keys = set()
         self.native._buttons = set()
-        self.native._wheel_pixels = [0.0, 0.0]
+        self.native._wheel_units = [0.0, 0.0]
         self.records = []
         self.native._send = self.records.append
 
@@ -110,6 +110,14 @@ class NativeInputTests(unittest.TestCase):
         self.native.release_all()
         self.native.apply({"kind": "wheel", "dx": 1, "dy": -1})
         self.assertEqual(len(self.records), 3)
+
+    def test_precision_scroll_starts_with_one_pixel_and_conserves_wheel_units(self):
+        for _ in range(48):
+            self.native.apply({"kind": "wheel", "dx": -0.5, "dy": 1, "precise": True})
+        vertical = [ctypes.c_int32(r.data.mouse.data).value for r in self.records if r.data.mouse.flags == 0x0800]
+        horizontal = [ctypes.c_int32(r.data.mouse.data).value for r in self.records if r.data.mouse.flags == 0x1000]
+        self.assertEqual(vertical[:2], [-2, -3])
+        self.assertEqual((sum(horizontal), sum(vertical)), (-60, -120))
 
     def test_revoke_releases_extended_keys_once(self):
         self.native.apply({"kind": "key", "code": "ControlRight", "down": True})

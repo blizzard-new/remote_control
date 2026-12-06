@@ -49,7 +49,7 @@ export function paceInput(send, clock = performance, timers = globalThis) {
     if (pending && pending.kind !== event.kind) flush();
     if (pending && event.kind === "wheel") {
       const dx = pending.dx + event.dx, dy = pending.dy + event.dy;
-      if (event.x === pending.x && event.y === pending.y &&
+      if (event.x === pending.x && event.y === pending.y && event.precise === pending.precise &&
           pending.dx * event.dx >= 0 && pending.dy * event.dy >= 0 &&
           Math.abs(dx) <= 8192 && Math.abs(dy) <= 8192) {
         event = { ...event, dx, dy };
@@ -67,7 +67,12 @@ export function paceInput(send, clock = performance, timers = globalThis) {
   } };
 }
 
-export function attachInput(video, send, {detectText = false} = {}) {
+export function tapKey(send, code) {
+  send({ kind: 'key', code, down: true });
+  send({ kind: 'key', code, down: false });
+}
+
+export function attachInput(video, send, {detectText = false, repeatDelete = true} = {}) {
   const doc = video.ownerDocument;
   const win = doc.defaultView;
   const cleanup = new AbortController();
@@ -165,7 +170,7 @@ export function attachInput(video, send, {detectText = false} = {}) {
       if (before && after) {
         const dx = before.x - after.x;
         const dy = before.y - after.y;
-        if (dx || dy) send({ kind: 'wheel', dx, dy, ...scrollAnchor });
+        if (dx || dy) send({ kind: 'wheel', dx, dy, precise: true, ...scrollAnchor });
       }
       return;
     }
@@ -226,7 +231,7 @@ export function attachInput(video, send, {detectText = false} = {}) {
     const dx = dxFraction * width;
     const dy = dyFraction * height;
     if (!point || !Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return false;
-    send({ kind: 'wheel', dx, dy, ...point });
+    send({ kind: 'wheel', dx, dy, precise: Math.max(Math.abs(dx), Math.abs(dy)) < 48, ...point });
     return true;
   }
   win.remoteControlAndroidWheel = androidWheel;
@@ -239,7 +244,7 @@ export function attachInput(video, send, {detectText = false} = {}) {
     const delta = wheelPixels(event, bounds, cssLineHeight || 16);
     if (!delta) return;
     event.preventDefault();
-    if (delta.dx || delta.dy) send({ kind: 'wheel', ...delta, ...point });
+    if (delta.dx || delta.dy) send({ kind: 'wheel', ...delta, precise: event.deltaMode === 0 && Math.max(Math.abs(delta.dx), Math.abs(delta.dy)) < 48, ...point });
   }, options);
   video.addEventListener('keydown', event => {
     if (event.code === 'Escape' && event.shiftKey) {
@@ -247,17 +252,28 @@ export function attachInput(video, send, {detectText = false} = {}) {
       video.blur();
       return;
     }
-    if (!event.code || event.isComposing) return;
+    if (event.isComposing) return;
+    const code = keyCode(event);
+    if (!code) return;
     event.preventDefault();
-    if (!keys.has(event.code)) {
-      keys.add(event.code);
-      send({ kind: 'key', code: event.code, down: true });
+    if (event.repeat && !keys.has(code)) return; // Focus was lost during a hold.
+    if (repeatDelete && (code === 'Backspace' || code === 'Delete')) {
+      if (!keys.has(code) || event.repeat) tapKey(send, code);
+    } else if (!keys.has(code)) {
+      send({ kind: 'key', code, down: true });
     }
+    keys.add(code);
   }, options);
+  function keyCode(event) {
+    if (event.code && event.code !== 'Unidentified') return event.code;
+    if (event.key === 'Backspace' || event.key === 'Delete') return event.key;
+  }
   video.addEventListener('keyup', event => {
-    if (keys.delete(event.code)) {
+    const code = keyCode(event);
+    if (keys.delete(code)) {
       event.preventDefault();
-      send({ kind: 'key', code: event.code, down: false });
+      if (!repeatDelete || (code !== 'Backspace' && code !== 'Delete'))
+        send({ kind: 'key', code, down: false });
     }
   }, options);
   video.addEventListener('blur', reset, options);

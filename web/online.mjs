@@ -7,6 +7,7 @@ import {
   ImageAssembly,
   sameImage,
   jpegReference,
+  restartRows,
   rowPatch,
   restoreRowPatch,
 } from "./video.mjs";
@@ -17,7 +18,7 @@ import {
   resumeAnswer,
 } from "./pairing.mjs";
 import { devices } from "./devices.mjs";
-import { attachInput, paceInput } from "./input.mjs";
+import { attachInput, paceInput, tapKey } from "./input.mjs";
 import { DEFAULT_RELAY, Relay, parseInvite } from "./relay.mjs";
 import { floatingTools } from "./viewer-tools.mjs";
 const $ = (id) => document.getElementById(id);
@@ -654,6 +655,7 @@ async function connectRelay(s) {
           frameParts: true,
           jpegRows: true,
           jpegWindow: true,
+          rollingRows: true,
           screenRequest: !!window.PhoneDevices,
           ...(s.resume?.length ? { resume: s.resume.map((r) => r.offer) } : {}),
           ...profile(null, 60),
@@ -745,8 +747,11 @@ async function connectRelay(s) {
         const ack = () => s.relay.json(id, { t: "image-received", serial });
         if (p.direct || p.waitingScreen) return ack();
         const image = restoreRowPatch(p.receivedBase, data.subarray(4));
-        if (image) receiveJpeg(s, p, image).finally(ack);
-        else {
+        if (image) {
+          // Ordered relay delivery lets even a superseded paint serve as a reference.
+          if (p.rollingRows) p.receivedBase = { serial, image };
+          receiveJpeg(s, p, image).finally(ack);
+        } else {
           s.relay.json(id, { t: "need-full-image" });
           ack();
         }
@@ -857,6 +862,7 @@ async function connectRelay(s) {
           p.frameParts = m.frameParts === true;
           p.jpegRows = p.frameParts && m.jpegRows === true;
           p.jpegWindow = p.jpegRows && m.jpegWindow === true;
+          p.rollingRows = p.jpegWindow && m.rollingRows === true;
           p.supportsScreens = m.monitorControls === true;
           p.viewOnly = m.viewOnly === true;
           p.platform = platforms.has(m.platform) ? m.platform : "";
@@ -946,6 +952,7 @@ async function connectRelay(s) {
         if (!current(s) || s.peers.get(id) !== p) return;
         clearTimeout(p.timeout);
         p.approved = true;
+        p.rollingRows = m.rollingRows === true;
         p.screen = m.screen || null;
         viewerScreens(s, p, m.screens);
         s.wasApproved = true;
@@ -1030,7 +1037,7 @@ async function connectRelay(s) {
               if (event.tap) s.tap = event.tap;
               s.sendInput(event);
             },
-            { detectText: m.keyboard === true },
+            { detectText: m.keyboard === true, repeatDelete: p.platform !== "Android" },
           );
         }
       } else if (p.approved && p.control && s.canCopy && m.t === "remote-copy") {
@@ -1218,6 +1225,7 @@ function request(s, p, name) {
         keyboard: !!s.cap?.keyboard,
         paste: !!s.cap?.paste,
         copy: !!s.cap?.copy,
+        rollingRows: p.rollingRows,
         canReconnect: true,
         windowsScreenshots: s.windowsScreenshots,
         remembered,
@@ -1841,10 +1849,13 @@ function startCapture(s) {
         p.pendingScreen = false;
         const screen = p.screen;
         Promise.resolve(switchNotice).then(async () => {
-          const patch = rowPatch(p.jpegBase, jpeg, p.jpegWindow);
+          const base = p.jpegBase;
+          const canReference = p.jpegRows && (p.jpegWindow || jpeg.length > SINGLE_IMAGE);
+          const rows = canReference ? restartRows(jpeg) : null;
+          const patch = rowPatch(base, jpeg, p.jpegWindow, rows);
           const serial = await s.relay.sendImage(p.id, patch || jpeg, p.frameParts, !!patch, p.jpegWindow ? p.profile.fps : 0);
-          if (!patch && (p.jpegWindow || jpeg.length > SINGLE_IMAGE) && p.jpegRows && p.screen === screen)
-            p.jpegBase = serial ? jpegReference(serial, jpeg) : null;
+          if (serial && (!patch || p.rollingRows) && canReference && p.screen === screen && p.jpegBase === base)
+            p.jpegBase = jpegReference(serial, jpeg, rows);
         })
           .finally(() => {
             p.sendingImage = false;
@@ -2106,8 +2117,7 @@ function keyboard(on) {
   if (on && viewerSession?.sendInput) {
     if (ime.hidden) {
       ime.hidden = false;
-      ime.value = anchor;
-      ime.setSelectionRange(1, 1);
+      resetEditor();
     }
     ime.focus({ preventScroll: true });
     window.ViewerScreen?.keyboard(true);
@@ -2119,16 +2129,19 @@ function keyboard(on) {
     canvas.focus({ preventScroll: true });
   }
 }
+function resetEditor() {
+  // Keep one deletable character on either side of the IME cursor.
+  ime.value = anchor + anchor;
+  ime.setSelectionRange(1, 1);
+}
 function special(code) {
-  for (const down of [true, false])
-    viewerSession?.sendInput?.({ kind: "key", code, down });
+  if (viewerSession?.sendInput) tapKey(viewerSession.sendInput, code);
 }
 function commitIME() {
   if (composing || ime.hidden) return;
-  const text = ime.value.replace(anchor, "");
-  if (!ime.value) special("Backspace");
-  else if (viewerSession?.canPaste && /[\r\n\t]/.test(text)) pasteText(viewerSession, text);
-  else if (text) {
+  const text = ime.value.replace(/^\u200b/, "").replace(/\u200b$/, "");
+  if (viewerSession?.canPaste && /[\r\n\t]/.test(text)) pasteText(viewerSession, text);
+  else {
     const letters = Array.from(text.replace(/[\x00-\x1f]/g, ""));
     while (letters.length)
       viewerSession?.sendInput?.({
@@ -2136,21 +2149,32 @@ function commitIME() {
         text: letters.splice(0, 120).join(""),
       });
   }
-  ime.value = anchor;
+  resetEditor();
 }
-ime.oncompositionstart = () => {
+const editKeys = new Map([
+  ["deleteContentBackward", "Backspace"], ["deleteContentForward", "Delete"],
+  ["insertParagraph", "Enter"], ["insertLineBreak", "Enter"],
+]);
+ime.addEventListener("compositionstart", () => {
   composing = true;
-};
-ime.oncompositionend = () => {
+});
+ime.addEventListener("compositionend", () => {
   composing = false;
   setTimeout(commitIME, 0);
-};
+});
 ime.oninput = (e) => {
-  if (e.inputType === "insertFromPaste" && viewerSession?.canPaste && !composing) {
-    const text = ime.value.replace(anchor, "");
-    ime.value = anchor;
+  if (composing || e.isComposing || ime.hidden) return;
+  const key = editKeys.get(e.inputType);
+  if (key || (!e.inputType && (ime.value === anchor || !ime.value))) {
+    special(key || "Backspace");
+    resetEditor();
+    return;
+  }
+  if (e.inputType === "insertFromPaste" && viewerSession?.canPaste) {
+    const text = ime.value.replace(/^\u200b/, "").replace(/\u200b$/, "");
+    resetEditor();
     pasteText(viewerSession, text);
-  } else if (!e.isComposing) commitIME();
+  } else commitIME();
 };
 ime.onkeydown = (e) => {
   if (e.isComposing || composing) return;
@@ -2165,14 +2189,10 @@ ime.onkeydown = (e) => {
   }
 };
 ime.onbeforeinput = (e) => {
-  if (
-    !composing &&
-    ["insertParagraph", "insertLineBreak", "deleteContentBackward"].includes(
-      e.inputType,
-    )
-  ) {
+  const key = editKeys.get(e.inputType);
+  if (key && !composing && !e.isComposing && e.cancelable) {
     e.preventDefault();
-    special(e.inputType === "deleteContentBackward" ? "Backspace" : "Enter");
+    special(key);
   }
 };
 $("keyboard-button").onclick = () => {

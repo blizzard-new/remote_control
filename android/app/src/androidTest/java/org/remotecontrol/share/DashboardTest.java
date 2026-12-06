@@ -142,6 +142,39 @@ public class DashboardTest {
                 } while (!visible.get() && SystemClock.elapsedRealtime() < deadline);
                 assertTrue("System IME should be visible above the immersive viewer", visible.get());
             }
+            // Exercise the same InputConnection method that Android keyboards use
+            // when repeating deletion, including the forward-delete direction.
+            evaluate(web, """
+                (() => {
+                    const field = document.querySelector('#ime');
+                    field.value = '\u200b\u200b';
+                    field.setSelectionRange(1,1);
+                    window.editRequests = [];
+                    field.addEventListener('beforeinput', e => {
+                        if (e.inputType.startsWith('delete')) editRequests.push(e.inputType);
+                    });
+                })()
+                """);
+            AtomicReference<android.view.inputmethod.InputConnection> connection = new AtomicReference<>();
+            test.runOnMainSync(() -> connection.set(web.onCreateInputConnection(new android.view.inputmethod.EditorInfo())));
+            assertNotNull(connection.get());
+            android.os.Handler handler = connection.get().getHandler();
+            if (handler == null) handler = new android.os.Handler(android.os.Looper.getMainLooper());
+            for (int i = 0; i < 6; i++) {
+                boolean backward = i < 3;
+                CountDownLatch submitted = new CountDownLatch(1);
+                handler.post(() -> {
+                    connection.get().deleteSurroundingText(backward ? 1 : 0, backward ? 0 : 1);
+                    submitted.countDown();
+                });
+                assertTrue(submitted.await(4, TimeUnit.SECONDS));
+                deadline = SystemClock.elapsedRealtime() + 3000;
+                String expectedCount = String.valueOf(i + 1);
+                while (!expectedCount.equals(evaluate(web, "editRequests.length")) &&
+                       SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(40);
+                assertEquals(expectedCount, evaluate(web, "editRequests.length"));
+            }
+            assertEquals("true", evaluate(web, "editRequests.every((v,i) => v === (i < 3 ? 'deleteContentBackward' : 'deleteContentForward'))"));
             String sample = "中文\n平板";
             test.runOnMainSync(() -> home.getSystemService(ClipboardManager.class)
                     .setPrimaryClip(ClipData.newPlainText("test", sample)));

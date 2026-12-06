@@ -80,7 +80,7 @@ export function sameImage(previous, next) {
 // from the last acknowledged full image even if scrolling moved it vertically.
 const ROW_PATCH = 0x55524431;
 const LITERAL = 0xffffffff;
-function restartRows(image) {
+export function restartRows(image) {
   if (image[0] !== 255 || image[1] !== 216) return null;
   let pos = 2, restart = false;
   while (pos + 4 < image.length && image[pos] === 255) {
@@ -109,15 +109,14 @@ function restartRows(image) {
   return null;
 }
 
-export function jpegReference(serial, image) {
-  const rows = restartRows(image);
+export function jpegReference(serial, image, rows = restartRows(image)) {
   if (!rows) return null;
   return { serial, image, rows: new Map(rows.map((row) => [row.hash, row])) };
 }
 
-export function rowPatch(base, image, smallFrames = false) {
+export function rowPatch(base, image, smallFrames = false, rows) {
   if (!base || (!smallFrames && image.length <= SINGLE_IMAGE) || image.length > MAX_IMAGE) return null;
-  const rows = restartRows(image);
+  if (rows === undefined) rows = restartRows(image);
   if (!rows) return null;
   const chunks = [];
   let size = 12, literal = 0;

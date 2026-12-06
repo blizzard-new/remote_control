@@ -99,7 +99,7 @@ class WindowsBackend:
             self.user.SetThreadDpiAwarenessContext(ct.c_void_p(-4))
         self._keys = set()
         self._buttons = set()
-        self._wheel_pixels = [0.0, 0.0]
+        self._wheel_units = [0.0, 0.0]
         self.privacy_supported = sys.getwindowsversion().build >= 19041 and not primary_only
         self._curtain = PrivacyCurtain()
 
@@ -159,15 +159,15 @@ class WindowsBackend:
         else:
             self._keys.discard(code)
 
-    def _scroll(self, axis, pixels):
-        # A conventional wheel notch scrolls about three 16px lines. Buffer each
-        # axis so apps receiving WM_MOUSEWHEEL always see complete WHEEL_DELTAs.
-        total = self._wheel_pixels[axis] + pixels
-        notches = math.trunc(total / 48)
-        if notches:
-            # Win32 positive vertical values mean up. Browser positive means down.
-            self._mouse(0x1000 if axis == 0 else 0x0800, notches * (120 if axis == 0 else -120))
-        self._wheel_pixels[axis] = total - notches * 48
+    def _scroll(self, axis, pixels, precise):
+        # Windows uses 120 wheel units per notch. Precision devices can send
+        # smaller increments. Keep the fractional remainder in both modes.
+        total = self._wheel_units[axis] + pixels * 2.5
+        quantum = 1 if precise else 120
+        units = math.trunc(total / quantum) * quantum
+        if units:
+            self._mouse(0x1000 if axis == 0 else 0x0800, units if axis == 0 else -units)
+        self._wheel_units[axis] = total - units
 
     def apply(self, event, monitor=None):
         kind = event["kind"]
@@ -193,8 +193,8 @@ class WindowsBackend:
         elif kind == "key":
             self._key(event["code"], event["down"])
         elif kind == "wheel":
-            self._scroll(0, event["dx"])
-            self._scroll(1, event["dy"])
+            self._scroll(0, event["dx"], event.get("precise") is True)
+            self._scroll(1, event["dy"], event.get("precise") is True)
 
     def release_all(self):
         failures = []
@@ -208,7 +208,7 @@ class WindowsBackend:
                 self._button(button, False)
             except OSError as exc:
                 failures.append(exc)
-        self._wheel_pixels[:] = [0.0, 0.0]
+        self._wheel_units[:] = [0.0, 0.0]
         if failures:
             raise failures[0]
 

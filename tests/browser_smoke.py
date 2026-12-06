@@ -282,6 +282,36 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     received = await asyncio.wait_for(desktop.events.get(),5)
                     if received["kind"] == "text": break
                 self.assertEqual(received["text"],"你好")
+                # Android IMEs may implement deletion with a cancelable beforeinput
+                # or an uncancelable one followed by input. Each edits exactly once.
+                editor = viewer.locator("#ime")
+                await editor.evaluate("""field => {
+                  const edit = (type, cancelable) => {
+                    const apply = field.dispatchEvent(new InputEvent("beforeinput",
+                      {bubbles:true, cancelable, inputType:type}));
+                    if (apply) {
+                      field.value = field.value.slice(1);
+                      field.dispatchEvent(new InputEvent("input", {bubbles:true, inputType:type}));
+                    }
+                  };
+                  for (const cancelable of [true, false]) {
+                    edit("deleteContentBackward", cancelable);
+                    edit("deleteContentForward", cancelable);
+                  }
+                  field.dispatchEvent(new CompositionEvent("compositionstart"));
+                  edit("deleteContentBackward", true);
+                  field.dispatchEvent(new CompositionEvent("compositionend"));
+                }""")
+                await viewer.keyboard.press("Tab")
+                edits = []
+                async with asyncio.timeout(5):
+                    while True:
+                        e = await desktop.events.get()
+                        if e["kind"] == "key":
+                            if e["code"] == "Tab" and not e["down"]: break
+                            if e["code"] != "Tab": edits.append((e["code"], e["down"]))
+                self.assertEqual(edits, [(code, down) for code in ["Backspace", "Delete"] * 2
+                                         for down in (True, False)])
                 await viewer.keyboard.press("Escape")
                 handle = viewer.locator("#viewer-tools-toggle")
                 await expect(handle).to_have_attribute("aria-expanded", "false")
