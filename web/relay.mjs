@@ -237,7 +237,6 @@ export class Relay {
     if (!peer) return;
     peer.imageCancelled = true;
     for (const receipt of peer.receipts?.values() || []) receipt.finish(false);
-    peer.lastReceipt = null;
   }
   mediaDelay(bytes, now) {
     const available = this.mediaTick === undefined ? MEDIA_BURST : Math.min(
@@ -250,7 +249,7 @@ export class Relay {
     return 0;
   }
 
-  async sendImage(id, image, parts, patch = false, windowed = false) {
+  async sendImage(id, image, parts, patch = false, windowFps = 0) {
     const peer = this.peers.get(id);
     if (
       !peer ||
@@ -262,7 +261,7 @@ export class Relay {
     peer.sendingImage = true;
     peer.imageCancelled = false;
     const fragmented = image.length > SINGLE_IMAGE;
-    const previous = peer.lastReceipt;
+    const windowed = windowFps > 0;
     let receipt, serial, timer;
     if (fragmented || patch || windowed) {
       serial = peer.imageSerial = ((peer.imageSerial || 0) + 1) >>> 0 || 1;
@@ -271,11 +270,14 @@ export class Relay {
       const promise = new Promise((done) => { resolve = done; });
       receipt = { promise, finish(value) {
         clearTimeout(timer);
-        peer.receipts.delete(serial);
+        if (!peer.receipts.delete(serial)) return;
+        if (value && windowed && receipt.sentAt !== undefined) {
+          const elapsed = performance.now() - receipt.sentAt;
+          peer.imageRtt = Math.min(peer.imageRtt ?? elapsed, elapsed);
+        }
         resolve(value);
       } };
       peer.receipts.set(serial, receipt);
-      if (windowed) peer.lastReceipt = receipt;
     }
     try {
       for (
@@ -306,15 +308,22 @@ export class Relay {
         }
       }
       if (!receipt || peer.imageCancelled || this.peers.get(id) !== peer) return;
+      receipt.sentAt = performance.now();
       if (peer.receipts.has(serial)) timer = setTimeout(() => {
         if (windowed) this.drop(id);
         else receipt.finish(false);
       }, 25000);
-      // The ordered socket delivers a full reference before any patch that uses
-      // it. Allow one newer frame to travel during the receipt's return trip.
-      const barrier = windowed ? previous : receipt;
-      if ((!barrier || await barrier.promise) && !peer.imageCancelled &&
-          this.peers.get(id) === peer) return serial;
+      // Cover the uncongested round trip at the requested frame rate. Use the
+      // fastest receipt so queueing on a slow link cannot inflate the window.
+      const limit = windowed
+        ? Math.min(8, Math.max(2, 1 + Math.ceil((peer.imageRtt || 0) * windowFps / 1000)))
+        : 1;
+      while (peer.receipts.size >= limit) {
+        const oldest = peer.receipts.values().next().value;
+        if (!await oldest.promise) return;
+      }
+      if (!peer.imageCancelled && this.peers.get(id) === peer &&
+          (windowed || await receipt.promise)) return serial;
     } finally {
       if (receipt && (peer.imageCancelled || this.peers.get(id) !== peer || this.closed ||
           this.ws.readyState !== 1)) receipt.finish(false);

@@ -109,7 +109,8 @@ public class DashboardTest {
                 test.runOnMainSync(() -> web.evaluateJavascript(
                     "document.body?.dataset.page === 'devices' && document.getElementById('self-name')?.textContent === PhoneDevices.name() && document.getElementById('connected-count')?.textContent === '0' && document.getElementById('phone-code')?.getBoundingClientRect().height > 0",
                     result -> { state.set(result); done.countDown(); }));
-                assertTrue(done.await(3, TimeUnit.SECONDS));
+                assertTrue("WebView did not respond before the launcher deadline",
+                        done.await(Math.max(1, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS));
                 SystemClock.sleep(100);
             }
             assertEquals("Launcher did not open the device directory", "true", state.get());

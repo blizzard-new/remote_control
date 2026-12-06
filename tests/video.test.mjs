@@ -125,20 +125,48 @@ test("windowed frames overlap a delayed receipt but cannot queue a third frame",
     packets.push([type, new DataView(bytes.buffer).getUint32(0)]);
   };
   const image = Uint8Array.of(255, 216, 255, 217);
-  assert.equal(await relay.sendImage(1, image, true, false, true), 1);
-  const second = relay.sendImage(1, image, true, true, true);
-  await relay.sendImage(1, image, true, true, true);
+  assert.equal(await relay.sendImage(1, image, true, false, 30), 1);
+  const second = relay.sendImage(1, image, true, true, 30);
+  await relay.sendImage(1, image, true, true, 30);
   assert.deepEqual(packets, [[7, 1], [6, 2]]);
   relay.imageReceived(1, 1);
   assert.equal(await second, 2);
-  const third = relay.sendImage(1, image, true, false, true);
+  const third = relay.sendImage(1, image, true, false, 30);
   await Promise.resolve();
   assert.equal(peer.receipts.size, 2);
   relay.cancelImage(1);
   assert.equal(await third, undefined);
   assert.equal(peer.receipts.size, 0);
   relay.imageReceived(1, 2); // late acknowledgment from the previous screen
-  assert.equal(await relay.sendImage(1, image, true, false, true), 4);
+  assert.equal(await relay.sendImage(1, image, true, false, 30), 4);
   relay.imageReceived(1, 4);
   assert.equal(peer.receipts.size, 0);
+});
+
+test("the frame window covers the base RTT at the selected fps and stays bounded", async () => {
+  const relay = new Relay("", true, "", {});
+  relay.ws = { readyState: 1, bufferedAmount: 0 };
+  const peer = { imageRtt: 95 };
+  relay.peers.set(1, peer);
+  relay.send = async () => {};
+  const frame = Uint8Array.of(255, 216, 255, 217);
+  for (let serial = 1; serial <= 3; serial++)
+    assert.equal(await relay.sendImage(1, frame, true, false, 30), serial);
+  const fourth = relay.sendImage(1, frame, true, false, 30);
+  await Promise.resolve();
+  assert.equal(peer.receipts.size, 4);
+  assert.equal(await relay.sendImage(1, frame, true, false, 30), undefined);
+  peer.receipts.get(1).sentAt = performance.now() - 500;
+  relay.imageReceived(1, 1);
+  assert.equal(await fourth, 4);
+  assert.equal(peer.imageRtt, 95);
+  relay.cancelImage(1);
+  peer.imageRtt = 1000;
+  for (let serial = 5; serial < 12; serial++)
+    assert.equal(await relay.sendImage(1, frame, true, false, 60), serial);
+  const last = relay.sendImage(1, frame, true, false, 60);
+  await Promise.resolve();
+  assert.equal(peer.receipts.size, 8);
+  relay.cancelImage(1);
+  assert.equal(await last, undefined);
 });

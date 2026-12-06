@@ -1818,7 +1818,7 @@ function startCapture(s) {
         const screen = p.screen;
         Promise.resolve(switchNotice).then(async () => {
           const patch = rowPatch(p.jpegBase, jpeg, p.jpegWindow);
-          const serial = await s.relay.sendImage(p.id, patch || jpeg, p.frameParts, !!patch, p.jpegWindow);
+          const serial = await s.relay.sendImage(p.id, patch || jpeg, p.frameParts, !!patch, p.jpegWindow ? p.profile.fps : 0);
           if (!patch && (p.jpegWindow || jpeg.length > SINGLE_IMAGE) && p.jpegRows && p.screen === screen)
             p.jpegBase = serial ? jpegReference(serial, jpeg) : null;
         })
