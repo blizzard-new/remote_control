@@ -108,7 +108,7 @@ async def smoke(executable):
                     except Exception:
                         await asyncio.sleep(.25)
             dashboard = app_browser.contexts[0].pages[0]
-            await dashboard.wait_for_function("typeof window.pywebview?.api?.set_fullscreen === 'function'")
+            await dashboard.wait_for_function("() => typeof window.pywebview?.api?.set_fullscreen === 'function'")
             user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
             user.GetWindowLongW.argtypes = [wt.HWND, ct.c_int]
             user.GetWindowLongW.restype = ct.c_long
