@@ -1464,25 +1464,18 @@ function mobileView(on) {
   window.ViewerScreen?.setActive(Boolean(immersive));
 }
 const fullscreenButton = $("viewer-fullscreen");
-let desktopFullscreen = false;
-const setDesktopFullscreen = (active) => window.pywebview?.api?.set_fullscreen?.(active);
 function refreshFullscreenButton() {
-  fullscreenButton.hidden = !!window.ViewerScreen || (!window.pywebview?.api?.set_fullscreen && !document.fullscreenEnabled);
-  fullscreenButton.textContent = desktopFullscreen || document.fullscreenElement ? "離開全螢幕" : "全螢幕";
+  fullscreenButton.hidden = !!window.ViewerScreen || !document.fullscreenEnabled;
+  fullscreenButton.textContent = document.fullscreenElement ? "離開全螢幕" : "全螢幕";
 }
 document.addEventListener("fullscreenchange", refreshFullscreenButton);
-window.addEventListener("pywebviewready", refreshFullscreenButton);
 fullscreenButton.onclick = async () => {
   const session = viewerSession;
   if (!session) return;
   fullscreenButton.disabled = true;
   closeTools();
   try {
-    if (window.pywebview?.api?.set_fullscreen) {
-      const active = !desktopFullscreen;
-      desktopFullscreen = await setDesktopFullscreen(active);
-      if (desktopFullscreen !== active) throw new Error("Fullscreen state did not change");
-    } else if (document.fullscreenElement) await document.exitFullscreen();
+    if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen();
   } catch {
     if (current(session)) screenshotStatus(session, "無法切換全螢幕。");
@@ -1494,10 +1487,6 @@ fullscreenButton.onclick = async () => {
   }
 };
 function restoreViewerWindow() {
-  if (desktopFullscreen) {
-    desktopFullscreen = false;
-    setDesktopFullscreen(false)?.catch(() => {});
-  }
   if (document.fullscreenElement === document.documentElement)
     document.exitFullscreen().catch(() => {});
 }

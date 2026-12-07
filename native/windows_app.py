@@ -82,22 +82,27 @@ def run(start_online, port, *, background=False, exit_only=False):
         instance.close()
 
 
-class FullscreenWindow:
-    def __init__(self, dashboard_url):
-        self.dashboard_url = dashboard_url
-        self.window = None
+def follow_webview_fullscreen(window, dashboard_url):
+    from webview.platforms import winforms
 
-    def set_fullscreen(self, active):
-        window = self.window
-        if type(active) is not bool or str(window.get_current_url()) != self.dashboard_url:
-            return False
-        form = window.native
+    form = window.native
+    control = form.browser.webview
+
+    def changed(core, _):
+        active = core.ContainsFullScreenElement and str(core.Source) == dashboard_url
         if form.is_fullscreen != active:
-            from webview.platforms import winforms
             window.toggle_fullscreen()
             if not active and form.old_state == winforms.WinForms.FormWindowState.Maximized:
                 window.maximize()
-        return form.is_fullscreen
+
+    def initialized(view, args):
+        if args.IsSuccess:
+            view.CoreWebView2.ContainsFullScreenElementChanged += changed
+
+    if control.CoreWebView2 is None:
+        control.CoreWebView2InitializationCompleted += initialized
+    else:
+        control.CoreWebView2.ContainsFullScreenElementChanged += changed
 
 
 def launch(start_online, port, instance, background):
@@ -136,10 +141,8 @@ def launch(start_online, port, instance, background):
     flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling"
     env = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
     os.environ[env] = (os.environ.get(env, "") + " " + flags).strip()
-    fullscreen = FullscreenWindow(url.split("#", 1)[0])
     window = webview.create_window("Uniway Remote", url + "&managed=1", width=1040, height=740,
-                                   min_size=(680, 520), hidden=background, js_api=fullscreen)
-    fullscreen.window = window
+                                   min_size=(680, 520), hidden=background)
     quitting = threading.Event()
 
     def open_window(*_):
@@ -152,7 +155,9 @@ def launch(start_online, port, instance, background):
         quitting.set()
         window.destroy()
 
-    def attach_close():
+    def attach_window_events():
+        follow_webview_fullscreen(window, url.split("#", 1)[0])
+
         def hide_on_close(sender, args):
             if args.CloseReason == winforms.WinForms.CloseReason.UserClosing and not quitting.is_set():
                 args.Cancel = True
@@ -160,7 +165,7 @@ def launch(start_online, port, instance, background):
 
         window.native.FormClosing += hide_on_close
 
-    window.events.before_show += attach_close
+    window.events.before_show += attach_window_events
     with Image.open(WEB_DIR / "icons" / "uniway-remote.png") as artwork:
         image = artwork.resize((64, 64), Image.Resampling.LANCZOS)
     tray = pystray.Icon("UniwayRemote", image, "Uniway Remote",
