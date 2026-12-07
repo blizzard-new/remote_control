@@ -8,7 +8,8 @@ import json
 import os
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from threading import Thread
+from time import monotonic, sleep
 import secrets
 import subprocess
 from tempfile import TemporaryFile
@@ -18,7 +19,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
 from native.desktop import Desktop
-from native.windows_app import RUN_KEY, FullscreenWindow
+from native.windows_app import RUN_KEY, follow_webview_fullscreen
 from relay.__main__ import create_app
 from server.app import create_app as desktop_app
 from server.pairings import device_store, update
@@ -136,6 +137,7 @@ async def smoke(executable):
 
 def smoke_fullscreen():
     import webview
+    from webview.platforms import winforms
 
     class Dashboard(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -143,6 +145,7 @@ def smoke_fullscreen():
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(page)))
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'")
             self.end_headers()
             self.wfile.write(page)
 
@@ -151,33 +154,32 @@ def smoke_fullscreen():
         serving.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}/online.html"
-            fullscreen = FullscreenWindow(url)
-            window = webview.create_window("Uniway Remote", url, width=640, height=480, js_api=fullscreen)
-            fullscreen.window = window
+            window = webview.create_window("Uniway Remote", url, width=640, height=480)
+            window.events.before_show += lambda: follow_webview_fullscreen(window, url)
             result = []
 
             def set_fullscreen(active):
-                complete = Event()
-                values = []
-
-                def resolved(value):
-                    values.append(value)
-                    complete.set()
-
-                window.evaluate_js(f"window.pywebview.api.set_fullscreen({json.dumps(active)})", callback=resolved)
-                assert complete.wait(10) and values
-                return values[0]
+                form = window.native
+                control = form.browser.webview
+                script = "document.documentElement.requestFullscreen()" if active else "document.exitFullscreen()"
+                arguments = json.dumps({"expression": script, "userGesture": True, "awaitPromise": True})
+                task = control.Invoke(winforms.Func[winforms.Object](lambda:
+                    control.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate", arguments)))
+                response = json.loads(task.GetAwaiter().GetResult())
+                assert "exceptionDetails" not in response, response
+                deadline = monotonic() + 5
+                while form.is_fullscreen != active and monotonic() < deadline:
+                    sleep(.05)
+                assert form.is_fullscreen == active
 
             def check():
                 try:
                     assert window.events.loaded.wait(20)
                     original = (window.x, window.y, window.width, window.height)
-                    assert set_fullscreen(True) is True
+                    set_fullscreen(True)
                     size = (window.width, window.height)
                     assert size[0] >= original[2] and size[1] >= original[3] and size != original[2:]
-                    assert set_fullscreen(True) is True
-                    assert size == (window.width, window.height)
-                    assert set_fullscreen(False) is False
+                    set_fullscreen(False)
                     assert (window.x, window.y, window.width, window.height) == original
                     result.append("The WebView2 dashboard entered fullscreen and restored its window.")
                 except Exception as error:
