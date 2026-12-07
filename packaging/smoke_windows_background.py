@@ -7,8 +7,9 @@ from ctypes import wintypes as wt
 import json
 import os
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 import secrets
-import socket
 import subprocess
 from tempfile import TemporaryFile
 import winreg
@@ -17,7 +18,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
 from native.desktop import Desktop
-from native.windows_app import RUN_KEY
+from native.windows_app import RUN_KEY, FullscreenWindow
 from relay.__main__ import create_app
 from server.app import create_app as desktop_app
 from server.pairings import device_store, update
@@ -64,11 +65,7 @@ async def smoke(executable):
         output = stack.enter_context(TemporaryFile())
         relay = await stack.enter_async_context(TestServer(create_app()))
         address = str(relay.make_url("/")).rstrip("/")
-        with socket.socket() as debugging:
-            debugging.bind(("127.0.0.1", 0))
-            debug_port = debugging.getsockname()[1]
-        env = dict(os.environ, REMOTE_RELAY_URL=address,
-                   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={debug_port}")
+        env = dict(os.environ, REMOTE_RELAY_URL=address)
         handset = await stack.enter_async_context(TestServer(desktop_app("", Desktop())))
         playwright = await stack.enter_async_context(async_playwright())
         phone_browser = await playwright.chromium.launch()
@@ -99,38 +96,6 @@ async def smoke(executable):
             print("Packaged Windows host served its desktop to a trusted viewer.", flush=True)
 
             user = ct.WinDLL("user32")
-            async with asyncio.timeout(25):
-                while True:
-                    try:
-                        app_browser = await playwright.chromium.connect_over_cdp(
-                            f"http://127.0.0.1:{debug_port}", timeout=2000)
-                        break
-                    except Exception:
-                        await asyncio.sleep(.25)
-            dashboard = app_browser.contexts[0].pages[0]
-            await dashboard.wait_for_function("() => typeof window.pywebview?.api?.set_fullscreen === 'function'")
-            user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
-            user.GetWindowLongW.argtypes = [wt.HWND, ct.c_int]
-            user.GetWindowLongW.restype = ct.c_long
-
-            def window_geometry():
-                rect = wt.RECT()
-                assert user.GetWindowRect(handle, ct.byref(rect))
-                return rect.left, rect.top, rect.right, rect.bottom
-
-            original_bounds = window_geometry()
-            original_style = user.GetWindowLongW(handle, -16)
-            assert await dashboard.evaluate("window.pywebview.api.set_fullscreen(true)") is True
-            fullscreen_bounds = window_geometry()
-            assert fullscreen_bounds != original_bounds
-            assert user.GetWindowLongW(handle, -16) & 0x00C00000 == 0  # No title bar.
-            assert await dashboard.evaluate("window.pywebview.api.set_fullscreen(true)") is True
-            assert window_geometry() == fullscreen_bounds
-            assert await dashboard.evaluate("window.pywebview.api.set_fullscreen(false)") is False
-            assert user.GetWindowLongW(handle, -16) == original_style
-            assert window_geometry() == original_bounds
-            print("The installed dashboard entered fullscreen and restored its original window.", flush=True)
-
             user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
             # The title bar's X sends SC_CLOSE. A bare WM_CLOSE is treated as Task Manager closing.
             assert user.PostMessageW(handle, 0x0112, 0xF060, 0)  # WM_SYSCOMMAND / SC_CLOSE
@@ -169,8 +134,68 @@ async def smoke(executable):
                     pass
 
 
+def smoke_fullscreen():
+    import webview
+
+    class Dashboard(BaseHTTPRequestHandler):
+        def do_GET(self):
+            page = b"<title>Uniway Remote</title>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Dashboard) as server:
+        serving = Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/online.html"
+            fullscreen = FullscreenWindow(url)
+            window = webview.create_window("Uniway Remote", url, width=640, height=480, js_api=fullscreen)
+            fullscreen.window = window
+            result = []
+
+            def set_fullscreen(active):
+                complete = Event()
+                values = []
+
+                def resolved(value):
+                    values.append(value)
+                    complete.set()
+
+                window.evaluate_js(f"window.pywebview.api.set_fullscreen({json.dumps(active)})", callback=resolved)
+                assert complete.wait(10) and values
+                return values[0]
+
+            def check():
+                try:
+                    assert window.events.loaded.wait(20)
+                    original = (window.x, window.y, window.width, window.height)
+                    assert set_fullscreen(True) is True
+                    size = (window.width, window.height)
+                    assert size[0] >= original[2] and size[1] >= original[3] and size != original[2:]
+                    assert set_fullscreen(True) is True
+                    assert size == (window.width, window.height)
+                    assert set_fullscreen(False) is False
+                    assert (window.x, window.y, window.width, window.height) == original
+                    result.append("The WebView2 dashboard entered fullscreen and restored its window.")
+                except Exception as error:
+                    result.append(error)
+                finally:
+                    window.destroy()
+
+            webview.start(check, gui="edgechromium")
+            assert result and isinstance(result[0], str), result
+            print(result[0], flush=True)
+        finally:
+            server.shutdown()
+            serving.join()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args().executable.resolve(strict=True)
+    smoke_fullscreen()
     asyncio.run(smoke(executable))

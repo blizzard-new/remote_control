@@ -82,6 +82,24 @@ def run(start_online, port, *, background=False, exit_only=False):
         instance.close()
 
 
+class FullscreenWindow:
+    def __init__(self, dashboard_url):
+        self.dashboard_url = dashboard_url
+        self.window = None
+
+    def set_fullscreen(self, active):
+        window = self.window
+        if type(active) is not bool or str(window.get_current_url()) != self.dashboard_url:
+            return False
+        form = window.native
+        if form.is_fullscreen != active:
+            from webview.platforms import winforms
+            window.toggle_fullscreen()
+            if not active and form.old_state == winforms.WinForms.FormWindowState.Maximized:
+                window.maximize()
+        return form.is_fullscreen
+
+
 def launch(start_online, port, instance, background):
     import pystray
     import webview
@@ -118,21 +136,10 @@ def launch(start_online, port, instance, background):
     flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling"
     env = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
     os.environ[env] = (os.environ.get(env, "") + " " + flags).strip()
-    dashboard_url = url.split("#", 1)[0]
-
-    class DashboardWindow:
-        def set_fullscreen(self, active):
-            if type(active) is not bool or str(window.get_current_url()) != dashboard_url:
-                return False
-            form = window.native
-            if form.is_fullscreen != active:
-                window.toggle_fullscreen()
-                if not active and form.old_state == winforms.WinForms.FormWindowState.Maximized:
-                    window.maximize()
-            return form.is_fullscreen
-
+    fullscreen = FullscreenWindow(url.split("#", 1)[0])
     window = webview.create_window("Uniway Remote", url + "&managed=1", width=1040, height=740,
-                                   min_size=(680, 520), hidden=background, js_api=DashboardWindow())
+                                   min_size=(680, 520), hidden=background, js_api=fullscreen)
+    fullscreen.window = window
     quitting = threading.Event()
 
     def open_window(*_):
