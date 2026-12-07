@@ -163,7 +163,7 @@ def smoke_fullscreen():
                 control = form.browser.webview
                 script = "document.documentElement.requestFullscreen()" if active else "document.exitFullscreen()"
                 arguments = json.dumps({"expression": script, "userGesture": True, "awaitPromise": True})
-                task = control.Invoke(winforms.Func[winforms.Type](lambda:
+                task = control.Invoke(winforms.Func[winforms.Object](lambda:
                     control.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate", arguments)))
                 response = json.loads(task.GetAwaiter().GetResult())
                 assert "exceptionDetails" not in response, response
