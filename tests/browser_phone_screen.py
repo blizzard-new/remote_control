@@ -564,6 +564,14 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 await phone.locator("#viewer-tools-toggle").click()
                 await phone.locator("#video-menu summary").click()
                 await expect(phone.locator("#stats")).to_contain_text("2560 × 1440")
+                await expect(phone.locator("#stats")).to_contain_text("清晰 JPEG")
+                await expect(phone.locator("#resolution-note")).to_be_hidden()
+                await phone.locator("#view-scale").select_option("native")
+                self.assertEqual(await phone.locator("#picture").evaluate(
+                    "c => [c.getBoundingClientRect().width * devicePixelRatio, c.getBoundingClientRect().height * devicePixelRatio]"
+                ), [2560, 1440])
+                await expect(phone.locator("#pan-view")).to_be_visible()
+                await phone.locator("#view-scale").select_option("fit")
                 read = """() => {
                     const sample = document.createElement('canvas');
                     sample.width = 256;
@@ -582,6 +590,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 sharp_pixels = await sample_image()
                 self.assertGreater(len(encoded[2560, True]), 340000)
                 await phone.locator("#detail-quality").select_option("balanced")
+                await expect(phone.locator("#stats")).to_contain_text("中繼 JPEG")
                 await desktop.wait_for_function("() => window.testCaptureRequest?.sharp === false")
                 async with asyncio.timeout(25):
                     while True:

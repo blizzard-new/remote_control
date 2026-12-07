@@ -33,7 +33,7 @@
         </nav>
         <div class="rail-bottom">
           <i data-i="shield-check"></i
-          ><span>Uniway Remote<small>版本 0.5.17</small></span>
+          ><span>Uniway Remote<small>版本 0.5.18</small></span>
         </div>
       </aside>
       <header class="top">
@@ -200,7 +200,7 @@ uniway-remote-headless enable</pre>
     </section>
     <section id="stage" hidden>
       <div id="screen-viewport">
-        <canvas id="picture" tabindex="0" aria-label="遠端螢幕"></canvas>
+        <div id="picture-surface"><canvas id="picture" tabindex="0" aria-label="遠端螢幕"></canvas></div>
       </div>
       <button id="pan-view" aria-label="移動檢視範圍，亦可使用方向鍵" hidden>
         <span></span>
@@ -241,6 +241,7 @@ uniway-remote-headless enable</pre>
           aria-expanded="false" aria-label="展開遠端工具" title="遠端工具（可拖曳）"><span aria-hidden="true"></span></button>
         <div id="viewer-tools" class="viewer-bar" role="group" aria-label="遠端工具列" hidden>
           <select id="switch-host" aria-label="切換已配對主機" hidden></select>
+          <button id="viewer-fullscreen" type="button" hidden>全螢幕</button>
           <button id="ask-control" hidden>要求操作</button>
           <button id="switch-display" hidden aria-label="切換螢幕">切換螢幕</button>
           <button id="keyboard-button" hidden aria-label="手機鍵盤">
@@ -264,7 +265,7 @@ uniway-remote-headless enable</pre>
               <label for="view-scale">顯示大小</label>
               <select id="view-scale">
                 <option value="fit">完整畫面</option>
-                <option value="native">原尺寸閱讀（左下角可移動視野）</option>
+                <option value="native">1:1 像素（左下角可移動視野）</option>
               </select>
               <label for="quality">解析度上限</label
               ><select id="quality">
@@ -288,6 +289,7 @@ uniway-remote-headless enable</pre>
                 舊版分享端僅支援部分畫質設定。請參考下方實收尺寸。
               </p>
               <p id="stats">正在接收畫面</p>
+              <p id="resolution-note" hidden>實收尺寸低於設定上限，請確認被控螢幕的解析度。</p>
             </div>
           </details>
           <button id="leave" hidden><i data-i="box-arrow-right"></i>離開</button>

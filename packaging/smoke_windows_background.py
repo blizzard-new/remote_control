@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 from tempfile import TemporaryFile
 import winreg
@@ -63,7 +64,11 @@ async def smoke(executable):
         output = stack.enter_context(TemporaryFile())
         relay = await stack.enter_async_context(TestServer(create_app()))
         address = str(relay.make_url("/")).rstrip("/")
-        env = dict(os.environ, REMOTE_RELAY_URL=address)
+        with socket.socket() as debugging:
+            debugging.bind(("127.0.0.1", 0))
+            debug_port = debugging.getsockname()[1]
+        env = dict(os.environ, REMOTE_RELAY_URL=address,
+                   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={debug_port}")
         handset = await stack.enter_async_context(TestServer(desktop_app("", Desktop())))
         playwright = await stack.enter_async_context(async_playwright())
         phone_browser = await playwright.chromium.launch()
@@ -94,6 +99,38 @@ async def smoke(executable):
             print("Packaged Windows host served its desktop to a trusted viewer.", flush=True)
 
             user = ct.WinDLL("user32")
+            async with asyncio.timeout(25):
+                while True:
+                    try:
+                        app_browser = await playwright.chromium.connect_over_cdp(
+                            f"http://127.0.0.1:{debug_port}", timeout=2000)
+                        break
+                    except Exception:
+                        await asyncio.sleep(.25)
+            dashboard = app_browser.contexts[0].pages[0]
+            await dashboard.wait_for_function("typeof window.pywebview?.api?.set_fullscreen === 'function'")
+            user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+            user.GetWindowLongW.argtypes = [wt.HWND, ct.c_int]
+            user.GetWindowLongW.restype = ct.c_long
+
+            def window_geometry():
+                rect = wt.RECT()
+                assert user.GetWindowRect(handle, ct.byref(rect))
+                return rect.left, rect.top, rect.right, rect.bottom
+
+            original_bounds = window_geometry()
+            original_style = user.GetWindowLongW(handle, -16)
+            assert await dashboard.evaluate("window.pywebview.api.set_fullscreen(true)") is True
+            fullscreen_bounds = window_geometry()
+            assert fullscreen_bounds != original_bounds
+            assert user.GetWindowLongW(handle, -16) & 0x00C00000 == 0  # No title bar.
+            assert await dashboard.evaluate("window.pywebview.api.set_fullscreen(true)") is True
+            assert window_geometry() == fullscreen_bounds
+            assert await dashboard.evaluate("window.pywebview.api.set_fullscreen(false)") is False
+            assert user.GetWindowLongW(handle, -16) == original_style
+            assert window_geometry() == original_bounds
+            print("The installed dashboard entered fullscreen and restored its original window.", flush=True)
+
             user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
             # The title bar's X sends SC_CLOSE. A bare WM_CLOSE is treated as Task Manager closing.
             assert user.PostMessageW(handle, 0x0112, 0xF060, 0)  # WM_SYSCOMMAND / SC_CLOSE

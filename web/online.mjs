@@ -401,6 +401,7 @@ function closeSession(s, message) {
     }
   } else {
     closeTools();
+    restoreViewerWindow();
     keyboard(false);
     $("paste-dialog").close();
     $("paste-button").hidden = $("copy-button").hidden = $("save-copy").hidden = true;
@@ -422,6 +423,7 @@ function closeSession(s, message) {
     $("view-scale").value = "fit";
     updateViewScale();
     $("stats").textContent = "正在接收畫面";
+    $("resolution-note").hidden = true;
     $("video-menu").open = false;
     $("screenshot-menu").open = false;
     $("screenshot-menu").hidden = $("screenshot-status").hidden = true;
@@ -659,6 +661,7 @@ async function connectRelay(s) {
           screenRequest: !!window.PhoneDevices,
           ...(s.resume?.length ? { resume: s.resume.map((r) => r.offer) } : {}),
           ...profile(null, 60),
+          nativeDetail: true,
           name: $("name").value.trim() || defaultName,
           platform,
         });
@@ -859,6 +862,7 @@ async function connectRelay(s) {
             if (proof) return s.relay.json(id, { t: "resume", proof });
           }
           p.profile = profile(m);
+          p.nativeDetail = m.nativeDetail === true && m.frameParts === true;
           p.frameParts = m.frameParts === true;
           p.jpegRows = p.frameParts && m.jpegRows === true;
           p.jpegWindow = p.jpegRows && m.jpegWindow === true;
@@ -890,8 +894,9 @@ async function connectRelay(s) {
         if (m.t === "quality") {
           p.lastImage = null;
           p.profile = profile(m);
+          if (detailStream(p)) p.direct = false;
           tuneSender(s, p);
-          return;
+          return nextFrame(s);
         }
         if (m.t === "screenshot") {
           if (p.control && s.windowsScreenshots && s.hasFrame && !p.pendingScreen &&
@@ -915,7 +920,7 @@ async function connectRelay(s) {
         } else if (m.t === "answer" && p.pc) {
           await p.pc.setRemoteDescription(m.sdp);
           tuneSender(s, p);
-        } else if (m.t === "direct") p.direct = m.on === true;
+        } else if (m.t === "direct") p.direct = m.on === true && !detailStream(p);
       } else if (m.t === "approved" && !p.approved) {
         p.name = safeText(m.name) || s.pair?.name || "已配對裝置";
         p.platform = platforms.has(m.platform) ? m.platform : s.pair?.platform;
@@ -981,6 +986,8 @@ async function connectRelay(s) {
         }
         p.maxFps = m.maxFps === 120 ? 120 : 60;
         p.qualityControls = m.qualityControls === true;
+        p.nativeDetail = m.nativeDetail === true;
+        p.profile = profile(null, p.maxFps);
         if (profile().fps > 60 && p.maxFps === 120)
           s.relay.json(p.id, { t: "quality", ...profile(), avc: false });
         $("view-mode").hidden = p.control;
@@ -1007,6 +1014,7 @@ async function connectRelay(s) {
                 : "仍在等候對方裝置的畫面。";
         }, 5000);
         mobileView(true);
+        refreshFullscreenButton();
         updateQualityNotice(p);
         canvas.focus({ preventScroll: true });
         renderConnections();
@@ -1103,9 +1111,7 @@ function paint(s, p, image, w, h, format) {
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
-    canvas.style.setProperty("--frame-width", w + "px");
-    canvas.style.setProperty("--frame-height", h + "px");
-    updateNavigator();
+    updateFrameSize();
   }
   ctx.drawImage(image, 0, 0, w, h);
   if (s.switchingScreen) {
@@ -1122,8 +1128,7 @@ function paint(s, p, image, w, h, format) {
     s.statsTimer = setInterval(() => {
       const now = performance.now();
       const fps = Math.round((s.painted * 1000) / (now - s.statTick));
-      $("stats").textContent =
-        `實收 ${canvas.width} × ${canvas.height} · ${fps} fps · ${s.format}`;
+      reportPicture(s, p, fps);
       s.statTick = now;
       s.painted = 0;
     }, 1000);
@@ -1141,12 +1146,20 @@ function paint(s, p, image, w, h, format) {
     s.relay.json(p.id, { t: "quality", ...profile(null, p.maxFps), avc: true });
     p.avcTimer = setTimeout(() => compatibleVideo(s, p), 5000);
   }
-  s.format = { avc: "H.264", direct: "直連 WebRTC", jpeg: "中繼 JPEG" }[format];
-  if (!s.painted && !s.reported) {
-    $("stats").textContent = `實收 ${w} × ${h} · ${s.format}`;
-    s.reported = true;
+  if (s.format !== format || s.reportedWidth !== w || s.reportedHeight !== h) {
+    s.format = format;
+    reportPicture(s, p);
   }
   s.painted++;
+}
+function reportPicture(s, p, fps) {
+  const { width, height } = canvas;
+  s.reportedWidth = width;
+  s.reportedHeight = height;
+  const format = { avc: "H.264", direct: "直連 WebRTC", jpeg: detailStream(p) ? "清晰 JPEG" : "中繼 JPEG" }[s.format];
+  $("stats").textContent = `實收 ${width} × ${height}${fps === undefined ? "" : ` · ${fps} fps`} · ${format}`;
+  const { edge } = profile();
+  $("resolution-note").hidden = Math.max(width, height) >= edge - 1 || Math.min(width, height) >= edge * 9 / 16 - 1;
 }
 function localSocket() {
   return new WebSocket(
@@ -1230,6 +1243,7 @@ function request(s, p, name) {
         windowsScreenshots: s.windowsScreenshots,
         remembered,
         qualityControls: true,
+        nativeDetail: p.nativeDetail,
         maxFps: 120,
         screens: s.screens,
         screen: p.screen,
@@ -1396,6 +1410,7 @@ async function direct(s, p, offer) {
           return;
         const frameTime = metadata?.mediaTime ?? v.currentTime;
         if (
+          !detailStream(p) &&
           v.readyState >= 2 &&
           pc.connectionState === "connected" &&
           v.videoWidth > 2 &&
@@ -1448,6 +1463,45 @@ function mobileView(on) {
   document.body.classList.toggle("remote-viewing", Boolean(immersive));
   window.ViewerScreen?.setActive(Boolean(immersive));
 }
+const fullscreenButton = $("viewer-fullscreen");
+let desktopFullscreen = false;
+const setDesktopFullscreen = (active) => window.pywebview?.api?.set_fullscreen?.(active);
+function refreshFullscreenButton() {
+  fullscreenButton.hidden = !!window.ViewerScreen || (!window.pywebview?.api?.set_fullscreen && !document.fullscreenEnabled);
+  fullscreenButton.textContent = desktopFullscreen || document.fullscreenElement ? "離開全螢幕" : "全螢幕";
+}
+document.addEventListener("fullscreenchange", refreshFullscreenButton);
+window.addEventListener("pywebviewready", refreshFullscreenButton);
+fullscreenButton.onclick = async () => {
+  const session = viewerSession;
+  if (!session) return;
+  fullscreenButton.disabled = true;
+  closeTools();
+  try {
+    if (window.pywebview?.api?.set_fullscreen) {
+      const active = !desktopFullscreen;
+      desktopFullscreen = await setDesktopFullscreen(active);
+      if (desktopFullscreen !== active) throw new Error("Fullscreen state did not change");
+    } else if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    if (current(session)) screenshotStatus(session, "無法切換全螢幕。");
+  } finally {
+    if (!current(session)) restoreViewerWindow();
+    else canvas.focus({ preventScroll: true });
+    fullscreenButton.disabled = false;
+    refreshFullscreenButton();
+  }
+};
+function restoreViewerWindow() {
+  if (desktopFullscreen) {
+    desktopFullscreen = false;
+    setDesktopFullscreen(false)?.catch(() => {});
+  }
+  if (document.fullscreenElement === document.documentElement)
+    document.exitFullscreen().catch(() => {});
+}
+
 function compatibleVideo(s, p) {
   if (p.noAVC || !current(s) || s.peers.get(p.id) !== p) return;
   clearTimeout(p.avcTimer);
@@ -1546,6 +1600,13 @@ function receiveVideo(s, p, bytes) {
 }
 const viewport = $("screen-viewport");
 const navigatorButton = $("pan-view");
+function updateFrameSize() {
+  const ratio = window.devicePixelRatio || 1;
+  viewport.style.setProperty("--frame-width", `${canvas.width / ratio}px`);
+  viewport.style.setProperty("--frame-height", `${canvas.height / ratio}px`);
+  updateNavigator();
+}
+window.addEventListener("resize", updateFrameSize);
 function updateNavigator() {
   const { clientWidth: w, clientHeight: h, scrollWidth: fullW, scrollHeight: fullH } = viewport;
   navigatorButton.hidden = !viewport.classList.contains("native") || !w || !h ||
@@ -1562,6 +1623,7 @@ function updateNavigator() {
 function updateViewScale() {
   const native = $("view-scale").value === "native";
   viewport.classList.toggle("native", native);
+  updateFrameSize();
   viewport.scrollTo((viewport.scrollWidth - viewport.clientWidth) / 2,
                     (viewport.scrollHeight - viewport.clientHeight) / 2);
   updateNavigator();
@@ -1624,6 +1686,8 @@ for (const [id, key, defaultValue] of [
         if (peer.approved) {
           const s = viewerSession;
           const settings = profile(null, peer.maxFps);
+          peer.profile = settings;
+          if (detailStream(peer)) peer.direct = false;
           updateQualityNotice(peer);
           const avc = !!peer.avcRequested && !peer.noAVC;
           if (avc) {
@@ -1634,8 +1698,13 @@ for (const [id, key, defaultValue] of [
         }
   };
 }
+function detailStream(peer) {
+  // Sharp desktop mode displays the capture directly, avoiding WebRTC's second
+  // lossy encode and resolution changes. Android hosts keep their H.264 path.
+  return peer.nativeDetail && peer.profile?.sharp;
+}
 async function tuneSender(s, p) {
-  if (!p.sender || !p.profile || !s.hasFrame || p.tuning) return;
+  if (detailStream(p) || !p.sender || !p.profile || !s.hasFrame || p.tuning) return;
   const { edge, fps, sharp } = p.profile,
     scale = videoScale(s.source.width, s.source.height, edge);
   const key = [edge, fps, sharp, s.source.width, s.source.height].join("/");
@@ -1672,7 +1741,7 @@ function nextFrame(s) {
   // While a relay image is in flight, wait for the writer to request a fresh
   // capture instead of repeatedly capturing and decoding frames it cannot send.
   const peers = [...s.peers.values()].filter((p) => p.approved && !p.ending &&
-    (!p.sendingImage || p.direct || p.pc?.connectionState === "connected"));
+    (!p.sendingImage || p.direct || (!detailStream(p) && p.pc?.connectionState === "connected")));
   if (!peers.length) return;
   s.reading = true;
   s.captureNumber = ((s.captureNumber || 0) + 1) >>> 0 || 1;
@@ -1693,7 +1762,7 @@ function nextFrame(s) {
       ...(s.captureSequence ? {
         frame: s.captureNumber,
         skipDuplicate: selected.every((p) => p.lastImage && now - p.lastImageAt < 2000 &&
-          !p.direct && p.pc?.connectionState !== "connected"),
+          !p.direct && (detailStream(p) || p.pc?.connectionState !== "connected")),
       } : {}),
       edge: s.captureEdge,
       sharp: s.captureSharp,
@@ -1786,7 +1855,7 @@ function startCapture(s) {
     // an obsolete frame wastes a decode and can briefly show the former setting.
     const viewers = peers.filter((p) => s.captureProfiles.get(p.id) === p.profile &&
       !p.direct && !p.sendingImage && (p.profile.fps >= s.captureFps || now >= (p.nextFrame || 0)));
-    const webRTC = peers.some((p) => p.pc?.connectionState === "connected");
+    const webRTC = peers.some((p) => !detailStream(p) && p.pc?.connectionState === "connected");
     let image;
     try {
       // The native capture is already the correct JPEG for most relay viewers.
