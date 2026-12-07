@@ -277,9 +277,13 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 await expect(fullscreen).to_have_text("離開全螢幕")
                 await fullscreen.click()
                 await viewer.wait_for_function("document.fullscreenElement === null")
-                await expect(viewer.locator("#stage")).to_be_visible()
+                await expect(viewer.locator("#picture")).to_be_focused()
                 await viewer.keyboard.press("a")
-                key = await asyncio.wait_for(desktop.events.get(),5)
+                async with asyncio.timeout(5):
+                    while True:
+                        key = await desktop.events.get()
+                        if key["kind"] != "release":
+                            break
                 self.assertEqual((key["kind"],key["code"],key["down"]),("key","KeyA",True))
                 await desktop.events.get()
                 await viewer.touchscreen.tap(300,400)
