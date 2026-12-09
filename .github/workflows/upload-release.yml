@@ -1,0 +1,46 @@
+name: Attach verified 0.5.19 downloads
+
+on:
+  push:
+    branches: [release-assets/v0.5.19]
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/release-assets/v0.5.19'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_ID: '48333876965'
+      SOURCE_SHA: e99afa00bc3db689af8cbfc5d013db2694106331
+    steps:
+      - name: Verify build, upload artifacts, and publish release
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .conclusion == "success"'
+          mkdir -p build-artifacts downloads
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID/artifacts?per_page=100" > artifacts.json
+          for name in Windows-desktop-host Mac-host-macos-15 Mac-host-macos-15-intel Linux-desktop-host Android-screen-host; do
+            id=$(jq -r --arg n "$name" '[.artifacts[] | select(.name == $n and .expired == false)] | sort_by(.id) | last | .id' artifacts.json)
+            test -n "$id" && test "$id" != "null"
+            mkdir -p "build-artifacts/$name"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$name.zip"
+            unzip -q "$name.zip" -d "build-artifacts/$name"
+          done
+          cp build-artifacts/Windows-desktop-host/RemoteControlHost.exe downloads/RemoteControl-Windows-x64.exe
+          cp build-artifacts/Windows-desktop-host/RemoteControl-Setup-Windows-x64.exe downloads/
+          cp build-artifacts/Mac-host-macos-15/RemoteControl-macOS-arm64.zip downloads/
+          cp build-artifacts/Mac-host-macos-15/RemoteControl-macOS-arm64.pkg downloads/
+          cp build-artifacts/Mac-host-macos-15-intel/RemoteControl-macOS-x86_64.zip downloads/
+          cp build-artifacts/Mac-host-macos-15-intel/RemoteControl-macOS-x86_64.pkg downloads/
+          cp build-artifacts/Linux-desktop-host/RemoteControl-Linux-amd64.deb downloads/
+          cp build-artifacts/Android-screen-host/app-debug.apk downloads/RemoteControl-Android.apk
+          cd downloads
+          gh release download v0.5.18 -R "$GITHUB_REPOSITORY" -p RemoteControl-Server-Windows.zip
+          sha256sum RemoteControl* > SHA256SUMS.txt
+          ls -lh
+          gh release upload v0.5.19 -R "$GITHUB_REPOSITORY" --clobber RemoteControl* SHA256SUMS.txt
+          gh release edit v0.5.19 -R "$GITHUB_REPOSITORY" --draft=false --latest
