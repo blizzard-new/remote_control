@@ -1,10 +1,12 @@
 // Matches the visible picture in a centered video with object-fit: contain.
 export function pictureBounds(video) {
   const rect = video.getBoundingClientRect();
-  if (!(video.videoWidth > 0 && video.videoHeight > 0 && rect.width > 0 && rect.height > 0)) return null;
-  const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
-  const width = video.videoWidth * scale;
-  const height = video.videoHeight * scale;
+  const sourceWidth = video.videoWidth ?? video.width;
+  const sourceHeight = video.videoHeight ?? video.height;
+  if (!(sourceWidth > 0 && sourceHeight > 0 && rect.width > 0 && rect.height > 0)) return null;
+  const scale = Math.min(rect.width / sourceWidth, rect.height / sourceHeight);
+  const width = sourceWidth * scale;
+  const height = sourceHeight * scale;
   return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, width, height };
 }
 
@@ -24,7 +26,144 @@ export function wheelPixels(event, bounds, lineHeight = 16) {
   return Number.isFinite(dx) && Number.isFinite(dy) ? { dx, dy } : null;
 }
 
-export function attachInput(video, send) {
+// Send isolated input immediately. A burst gets one position or accumulated
+// wheel delta per interval, with discrete input kept in its original order.
+export function paceInput(send, clock = performance, timers = globalThis) {
+  const interval = 1000 / 90;
+  let last = -Infinity, pending = null, timer = null;
+  function flush() {
+    timers.clearTimeout(timer);
+    timer = null;
+    if (!pending) return;
+    const event = pending;
+    pending = null;
+    last = clock.now();
+    send(event);
+  }
+  function push(event) {
+    if (event.kind !== "move" && event.kind !== "wheel") {
+      flush();
+      send(event);
+      return;
+    }
+    if (pending && pending.kind !== event.kind) flush();
+    if (pending && event.kind === "wheel") {
+      const dx = pending.dx + event.dx, dy = pending.dy + event.dy;
+      const sameSpot = (event.x === pending.x || Math.abs(event.x - pending.x) < 0.015) &&
+        (event.y === pending.y || Math.abs(event.y - pending.y) < 0.015);
+      if (sameSpot && event.precise === pending.precise &&
+          pending.dx * event.dx >= 0 && pending.dy * event.dy >= 0 &&
+          Math.abs(dx) <= 8192 && Math.abs(dy) <= 8192) {
+        event = { ...event, dx, dy };
+      } else flush();
+    }
+    pending = event;
+    const wait = interval - (clock.now() - last);
+    if (wait <= 0) flush();
+    else if (timer === null) timer = timers.setTimeout(flush, Math.ceil(wait));
+  }
+  return { push, cancel() {
+    timers.clearTimeout(timer);
+    timer = pending = null;
+    last = -Infinity;
+  } };
+}
+
+export function tapKey(send, code) {
+  send({ kind: 'key', code, down: true });
+  send({ kind: 'key', code, down: false });
+}
+
+// A remote editor needs a local caret even when the remote text is unknown.
+// Let native IME deletes edit this buffer before replenishing it; cancelling
+// beforeinput can leave Android's InputConnection believing the buffer is empty.
+export function bindRemoteEditor(field, {onKey, onText, onEscape}) {
+  const anchor = "\u200b";
+  let composing = false, compositionTimer, caretTimer, editorGeneration = 0;
+  function syncAndroidEditor() {
+    const bridge = field.ownerDocument.defaultView.ViewerScreen;
+    if (!bridge?.setRemoteEditor) return;
+    const active = !field.hidden && !composing && field.ownerDocument.activeElement === field;
+    const token = active ? ++editorGeneration : 0;
+    field.dataset.remoteEditor = String(token);
+    bridge.setRemoteEditor(token);
+  }
+  field.addEventListener('focus', syncAndroidEditor);
+  field.addEventListener('blur', () => {
+    field.dataset.remoteEditor = '0';
+    field.ownerDocument.defaultView.ViewerScreen?.setRemoteEditor?.(0);
+  });
+  field.addEventListener('remote-delete', e => {
+    if (field.hidden || composing || field.ownerDocument.activeElement !== field ||
+        !Number.isInteger(e.detail) || Math.abs(e.detail) > 128) return;
+    for (let i = 0; i < Math.abs(e.detail); i++) onKey(e.detail < 0 ? 'Backspace' : 'Delete');
+  });
+  function reset() {
+    field.value = anchor + anchor;
+    field.setSelectionRange(1, 1);
+  }
+  function commit(pasted = false) {
+    if (composing || field.hidden) return;
+    const text = field.value.replace(/^\u200b/, "").replace(/\u200b$/, "");
+    if (text) onText(text, pasted);
+    reset();
+  }
+  field.addEventListener('compositionstart', () => {
+    composing = true;
+    syncAndroidEditor();
+  });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    syncAndroidEditor();
+    clearTimeout(compositionTimer);
+    compositionTimer = setTimeout(commit, 0);
+  });
+  field.addEventListener('keydown', e => {
+    if (e.isComposing || composing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onEscape();
+    } else if (['Enter', 'Tab', 'Backspace', 'Delete'].includes(e.key)) {
+      e.preventDefault();
+      onKey(e.key);
+    }
+  });
+  field.addEventListener('beforeinput', e => {
+    if (!composing && !e.isComposing && e.cancelable &&
+        (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak')) {
+      e.preventDefault();
+      onKey('Enter');
+    }
+  });
+  field.addEventListener('input', e => {
+    if (composing || e.isComposing || field.hidden) return;
+    if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward' ||
+        (!e.inputType && field.value.length < 2 && !field.value.replace(anchor, ''))) {
+      onKey(e.inputType === 'deleteContentForward' ? 'Delete' : 'Backspace');
+    } else if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
+      onKey('Enter');
+    } else {
+      commit(e.inputType === 'insertFromPaste');
+      return;
+    }
+    reset();
+    // Some WebViews apply the IME's final selection after dispatching input.
+    clearTimeout(caretTimer);
+    caretTimer = setTimeout(() => {
+      if (field.ownerDocument.activeElement === field && !composing && !field.hidden &&
+          field.value === anchor + anchor) field.setSelectionRange(1, 1);
+    }, 0);
+  });
+  if (field.ownerDocument.activeElement === field) syncAndroidEditor();
+  return {reset, clear() {
+    clearTimeout(caretTimer);
+    clearTimeout(compositionTimer);
+    composing = false;
+    field.value = '';
+  }};
+}
+
+export function attachInput(video, send, {detectText = false, repeatDelete = true, scrollScale = null} = {}) {
   const doc = video.ownerDocument;
   const win = doc.defaultView;
   const cleanup = new AbortController();
@@ -34,11 +173,43 @@ export function attachInput(video, send) {
   if (video.tabIndex < 0) video.tabIndex = 0;
   video.style.touchAction = 'none';
 
+  // Cache video bounding rect in real DOM environments to avoid forced layout on every pointermove.
+  const canCacheRect = typeof ResizeObserver === 'function' && typeof Element === 'function' && video instanceof Element;
+  let cachedRect = null;
+  let resizeObserver = null;
+  function invalidateRect() { cachedRect = null; }
+  if (canCacheRect) {
+    resizeObserver = new ResizeObserver(invalidateRect);
+    resizeObserver.observe(video);
+    win.addEventListener('resize', invalidateRect, { signal: cleanup.signal, passive: true });
+    win.addEventListener('scroll', invalidateRect, { signal: cleanup.signal, passive: true, capture: true });
+  }
+  function boundsOfVideo() {
+    const sourceWidth = video.videoWidth ?? video.width;
+    const sourceHeight = video.videoHeight ?? video.height;
+    const rect = canCacheRect ? (cachedRect ??= video.getBoundingClientRect()) : video.getBoundingClientRect();
+    if (!(sourceWidth > 0 && sourceHeight > 0 && rect.width > 0 && rect.height > 0)) return null;
+    const scale = Math.min(rect.width / sourceWidth, rect.height / sourceHeight);
+    const width = sourceWidth * scale;
+    const height = sourceHeight * scale;
+    return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, width, height };
+  }
+  function scaledWheel(dx, dy, bounds) {
+    const raw = typeof scrollScale === 'function' ? scrollScale(bounds) : 1;
+    const factor = Number.isFinite(raw) && raw > 0 ? Math.min(6, Math.max(0.25, raw)) : 1;
+    return {
+      dx: Math.max(-8192, Math.min(8192, dx * factor)),
+      dy: Math.max(-8192, Math.min(8192, dy * factor)),
+    };
+  }
+
   const touches = new Map();
   const keys = new Set();
   const buttons = [1, 4, 2]; // PointerEvent.buttons bits in DOM button index order.
   let mouseId = null;
   let mouseButtons = 0;
+  let lastMoveX = NaN;
+  let lastMoveY = NaN;
   let touchStart = null;
   let dragging = false;
   let multiTouch = false;
@@ -49,10 +220,13 @@ export function attachInput(video, send) {
     keys.clear();
     mouseId = null;
     mouseButtons = 0;
+    lastMoveX = NaN;
+    lastMoveY = NaN;
     touchStart = null;
     dragging = false;
     multiTouch = false;
     scrollAnchor = null;
+    invalidateRect();
     send({ kind: 'release' });
   }
 
@@ -63,7 +237,7 @@ export function attachInput(video, send) {
   }
 
   function position(event, clamp = false) {
-    return screenPoint(pictureBounds(video), event.clientX, event.clientY, clamp);
+    return screenPoint(boundsOfVideo(), event.clientX, event.clientY, clamp);
   }
 
   function syncButtons(mask, point) {
@@ -73,13 +247,17 @@ export function attachInput(video, send) {
     mouseButtons = mask;
   }
 
-  function touchButton(down, point) {
-    send({ kind: 'button', button: 0, down, ...point });
+  let serial = 0;
+  function touchButton(down, point, tap = false) {
+    send({ ...(tap && detectText ? {tap:++serial} : {}), kind: 'button', button: 0, down, ...point });
   }
 
   video.addEventListener('pointerdown', event => {
+    invalidateRect();
     const point = position(event);
     if (!point) return;
+    lastMoveX = point.x;
+    lastMoveY = point.y;
     if (event.pointerType === 'touch') {
       if (mouseId !== null) return;
       touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -91,10 +269,11 @@ export function attachInput(video, send) {
         dragging = false;
         multiTouch = true;
         const center = centroid();
-        if (center) scrollAnchor = screenPoint(pictureBounds(video), center.x, center.y, true);
+        if (center) scrollAnchor = screenPoint(boundsOfVideo(), center.x, center.y, true);
       }
     } else {
-      if (touches.size || mouseId !== null || !(event.buttons & 7)) return;
+      if (touches.size || !(event.buttons & 7)) return;
+      if (mouseId !== null && mouseId !== event.pointerId) return;
       mouseId = event.pointerId;
       syncButtons(event.buttons, point);
     }
@@ -110,6 +289,9 @@ export function attachInput(video, send) {
       const point = position(event, mouseId !== null);
       if (!point) return;
       if (mouseId !== null) syncButtons(event.buttons, point);
+      if (point.x === lastMoveX && point.y === lastMoveY) return;
+      lastMoveX = point.x;
+      lastMoveY = point.y;
       send({ kind: 'move', ...point });
       return;
     }
@@ -121,7 +303,7 @@ export function attachInput(video, send) {
       if (before && after) {
         const dx = before.x - after.x;
         const dy = before.y - after.y;
-        if (dx || dy) send({ kind: 'wheel', dx, dy, ...scrollAnchor });
+        if (dx || dy) send({ kind: 'wheel', ...scaledWheel(dx, dy, boundsOfVideo()), precise: true, ...scrollAnchor });
       }
       return;
     }
@@ -142,7 +324,7 @@ export function attachInput(video, send) {
         if (dragging) touchButton(false, point);
         else if (position(event)) {
           touchButton(true, point);
-          touchButton(false, point);
+          touchButton(false, point, true);
         }
       }
       if (!touches.size) {
@@ -152,8 +334,12 @@ export function attachInput(video, send) {
         scrollAnchor = null;
       }
     } else if (mouseId === event.pointerId) {
-      syncButtons(0, point);
-      mouseId = null;
+      syncButtons(event.buttons & 7, point);
+      if (!(event.buttons & 7)) {
+        mouseId = null;
+        lastMoveX = NaN;
+        lastMoveY = NaN;
+      }
     }
   }, options);
 
@@ -178,24 +364,28 @@ export function attachInput(video, send) {
     const clientX = (viewport?.offsetLeft ?? 0) + xFraction * width;
     const clientY = (viewport?.offsetTop ?? 0) + yFraction * height;
     if (doc.elementFromPoint(clientX, clientY) !== video) return false;
-    const point = screenPoint(pictureBounds(video), clientX, clientY);
+    const bounds = boundsOfVideo();
+    const point = screenPoint(bounds, clientX, clientY);
     const dx = dxFraction * width;
     const dy = dyFraction * height;
     if (!point || !Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return false;
-    send({ kind: 'wheel', dx, dy, ...point });
+    send({ kind: 'wheel', ...scaledWheel(dx, dy, bounds), precise: Math.max(Math.abs(dx), Math.abs(dy)) < 48, ...point });
     return true;
   }
   win.remoteControlAndroidWheel = androidWheel;
 
   video.addEventListener('wheel', event => {
-    const bounds = pictureBounds(video);
+    const bounds = boundsOfVideo();
     const point = screenPoint(bounds, event.clientX, event.clientY);
     if (!point) return;
     const cssLineHeight = event.deltaMode === 1 ? parseFloat(win.getComputedStyle(video).lineHeight) : 0;
     const delta = wheelPixels(event, bounds, cssLineHeight || 16);
     if (!delta) return;
     event.preventDefault();
-    if (delta.dx || delta.dy) send({ kind: 'wheel', ...delta, ...point });
+    if (delta.dx || delta.dy) {
+      const precise = event.deltaMode === 0 && Math.max(Math.abs(delta.dx), Math.abs(delta.dy)) < 48;
+      send({ kind: 'wheel', ...scaledWheel(delta.dx, delta.dy, bounds), precise, ...point });
+    }
   }, options);
   video.addEventListener('keydown', event => {
     if (event.code === 'Escape' && event.shiftKey) {
@@ -203,17 +393,28 @@ export function attachInput(video, send) {
       video.blur();
       return;
     }
-    if (!event.code || event.isComposing) return;
+    if (event.isComposing) return;
+    const code = keyCode(event);
+    if (!code) return;
     event.preventDefault();
-    if (!keys.has(event.code)) {
-      keys.add(event.code);
-      send({ kind: 'key', code: event.code, down: true });
+    if (event.repeat && !keys.has(code)) return; // Focus was lost during a hold.
+    if (repeatDelete && (code === 'Backspace' || code === 'Delete')) {
+      if (!keys.has(code) || event.repeat) tapKey(send, code);
+    } else if (!keys.has(code)) {
+      send({ kind: 'key', code, down: true });
     }
+    keys.add(code);
   }, options);
+  function keyCode(event) {
+    if (event.code && event.code !== 'Unidentified') return event.code;
+    if (event.key === 'Backspace' || event.key === 'Delete') return event.key;
+  }
   video.addEventListener('keyup', event => {
-    if (keys.delete(event.code)) {
+    const code = keyCode(event);
+    if (keys.delete(code)) {
       event.preventDefault();
-      send({ kind: 'key', code: event.code, down: false });
+      if (!repeatDelete || (code !== 'Backspace' && code !== 'Delete'))
+        send({ kind: 'key', code, down: false });
     }
   }, options);
   video.addEventListener('blur', reset, options);
@@ -224,6 +425,7 @@ export function attachInput(video, send) {
   return () => {
     if (cleanup.signal.aborted) return;
     cleanup.abort();
+    resizeObserver?.disconnect();
     if (win.remoteControlAndroidWheel === androidWheel) delete win.remoteControlAndroidWheel;
     reset();
     video.style.touchAction = previousTouchAction;

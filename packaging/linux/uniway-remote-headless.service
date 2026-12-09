@@ -1,0 +1,17 @@
+[Unit]
+Description=Uniway Remote virtual X11 desktop
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+UMask=0077
+RuntimeDirectory=uniway-remote-headless
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/uniway-remote-headless run
+Restart=on-failure
+RestartSec=8
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

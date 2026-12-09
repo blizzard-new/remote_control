@@ -51,10 +51,12 @@
           <span id="video-stats" class="mono"></span>
           <div class="actions">
             <button id="sound" class="secondary" type="button" aria-pressed="false" hidden>開啟聲音</button>
+            <button id="copy-selection" class="secondary" type="button" hidden>複製遠端文字</button>
             <button id="request-privacy" class="secondary" type="button" hidden>請求隱私模式</button>
             <button id="fullscreen" class="secondary" type="button">全螢幕</button>
           </div>
         </div>
+        <textarea id="copied-text" aria-label="選取並複製到本機" readonly hidden></textarea>
         <p id="input-hint" class="muted" hidden>點選畫面後可使用鍵盤與觸控板。觸控螢幕可單指拖曳或雙指捲動。按 Shift + Esc 可將鍵盤焦點移出遠端畫面。</p>
       </div>
     </section>
@@ -66,13 +68,18 @@
       <div class="host-grid">
         <div class="card">
           <h2>分享設定</h2>
-          <label for="quality">影像品質</label>
+          <label for="quality">解析度上限</label>
           <select id="quality">
-            <option value="balanced">平衡 · 720p / 30 fps</option>
-            <option value="clear">清晰 · 1080p / 30 fps</option>
-            <option value="smooth" selected>流暢 · 1080p / 60 fps</option>
-            <option value="fast">高更新率 · 1440p / 120 fps</option>
-            <option value="ultra">超高畫質 · 4K / 60 fps</option>
+            <option value="960">540p（960 × 540）</option>
+            <option value="1280">720p（1280 × 720）</option>
+            <option value="1920" selected>1080p（1920 × 1080）</option>
+            <option value="2560">1440p（2560 × 1440）</option>
+          </select>
+          <label for="fps">目標幀率</label>
+          <select id="fps">
+            <option value="30">30 fps</option>
+            <option value="60" selected>60 fps</option>
+            <option value="120">120 fps</option>
           </select>
           <p class="field-hint" id="quality-note">實際解析度與幀率會依畫面來源及網路調整。</p>
           <label class="check"><input id="share-audio" type="checkbox"><span>一併分享系統或分頁音訊（依來源支援）</span></label>

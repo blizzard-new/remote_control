@@ -4,6 +4,9 @@ import ctypes as C
 import os
 import re
 import subprocess
+from pathlib import Path
+from .linux import desktop_env, require_x11_display, X11SessionError
+from .monitors import Monitor
 
 
 # DOM code and XKB key names both describe physical positions on the keyboard.
@@ -66,10 +69,9 @@ def _keycodes(display_name):
 class X11Backend:
     privacy_supported = False
 
-    def __init__(self):
-        display_name = os.environ.get("DISPLAY")
-        if not display_name or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            raise RuntimeError("遠端輸入需要原生 X11 工作階段")
+    def __init__(self, *, extended=False):
+        self.extended = extended
+        display_name = require_x11_display()
         self.x = C.CDLL("libX11.so.6")
         self.xt = C.CDLL("libXtst.so.6")
         self.rr = C.CDLL("libXrandr.so.2")
@@ -95,14 +97,14 @@ class X11Backend:
 
         self.display = self.x.XOpenDisplay(os.fsencode(display_name))
         if not self.display:
-            raise RuntimeError("無法開啟 X11 顯示器")
+            raise X11SessionError("no-x11-display")
         self.keys, self.buttons = set(), set()
         self.remainder = [0.0, 0.0]
         try:
             scratch = [_INT() for _ in range(4)]
             args = [C.byref(value) for value in scratch]
             if self.x.XQueryExtension(self.display, b"XWAYLAND", *args[:3]):
-                raise RuntimeError("XWayland 無法控制整個 Wayland 桌面")
+                raise X11SessionError("wayland")
             if not self.xt.XTestQueryExtension(self.display, *args):
                 raise RuntimeError("需要 XTEST 擴充功能")
             if not self.rr.XRRQueryVersion(self.display, *args[:2]) or (scratch[0].value, scratch[1].value) < (1, 5):
@@ -116,6 +118,13 @@ class X11Backend:
             raise
 
     def geometry(self):
+        monitors = self.monitors()
+        if not monitors or (not self.extended and len(monitors) != 1):
+            raise RuntimeError("遠端輸入需要至少一個可用的 X11 顯示器")
+        self.size = monitors[0].size
+        return self.size
+
+    def monitors(self):
         if not self.display or self.x.XScreenCount(self.display) != 1:
             raise RuntimeError("遠端輸入需要單一 X11 螢幕")
         count = _INT()
@@ -123,22 +132,23 @@ class X11Backend:
         if not monitors:
             raise RuntimeError("無法取得 X11 螢幕配置")
         try:
-            if count.value != 1:
-                raise RuntimeError("遠端輸入需要單一 X11 顯示器")
-            monitor = monitors[0]
-            if monitor.noutput != 1 or monitor.x != 0 or monitor.y != 0:
-                raise RuntimeError("遠端輸入需要單一 X11 顯示器")
-            width, height = monitor.width, monitor.height
+            found = [Monitor(str(monitor.name),
+                             (monitor.x, monitor.y, monitor.x + monitor.width, monitor.y + monitor.height),
+                             bool(monitor.primary))
+                     for monitor in monitors[:count.value] if monitor.noutput == 1]
         finally:
             self.rr.XRRFreeMonitors(monitors)
         root, x, y = _ULONG(), _INT(), _INT()
         size = [_UINT() for _ in range(4)]  # width, height, border, depth
         valid = self.x.XGetGeometry(self.display, self.root, C.byref(root), C.byref(x), C.byref(y),
                                     *(C.byref(value) for value in size))
-        if not valid or min(width, height) <= 0 or (width, height) != (size[0].value, size[1].value):
+        width, height = size[0].value, size[1].value
+        if not valid or not found or any(
+            not (0 <= m.bounds[0] < m.bounds[2] <= width and 0 <= m.bounds[1] < m.bounds[3] <= height)
+            for m in found
+        ) or (not self.extended and (len(found) != 1 or found[0].bounds != (0, 0, width, height))):
             raise RuntimeError("X11 虛擬桌面與顯示器座標不符")
-        self.size = width, height
-        return self.size
+        return sorted(found, key=lambda m: (not m.primary, m.bounds[0], m.bounds[1]))
 
     def _edge(self, emit, held, code, down):
         if down == (code in held):
@@ -150,15 +160,69 @@ class X11Backend:
         else:
             held.remove(code)
 
-    def apply(self, event):
+    def editable_focus(self):
+        helper = Path(__file__).with_name("linux_focus.py")
+        try:
+            result = subprocess.run(["/usr/bin/python3", "-I", str(helper)], env=desktop_env(),
+                                    timeout=1, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def _text_command(self, command, text):
+        try:
+            subprocess.run(command, input=text.encode(), env=desktop_env(), check=True,
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Linux 無法輸入文字，請確認已安裝 xclip 和 xdotool。") from exc
+
+    def clipboard_revision(self):
+        # XFixes also notifies when the same window copies a second selection.
+        if not hasattr(self, "_clipboard_event"):
+            fixes = C.CDLL("libXfixes.so.3")
+            _bind(fixes, "XFixesSelectSelectionInput", None, _DISPLAY, _ULONG, _ULONG, _ULONG)
+            _bind(self.x, "XInternAtom", _ULONG, _DISPLAY, C.c_char_p, _INT)
+            _bind(self.x, "XCheckTypedEvent", _INT, _DISPLAY, _INT, C.c_void_p)
+            opcode, event, error = _INT(), _INT(), _INT()
+            if not self.x.XQueryExtension(self.display, b"XFIXES", C.byref(opcode), C.byref(event), C.byref(error)):
+                raise RuntimeError("此 X11 桌面缺少 XFixes。")
+            atom = self.x.XInternAtom(self.display, b"CLIPBOARD", False)
+            fixes.XFixesSelectSelectionInput(self.display, self.root, atom, 1)
+            self.x.XFlush(self.display)
+            self._clipboard_event = event.value
+            self._clipboard_revision = 0
+        storage = (C.c_long * 24)()  # XEvent has room for 24 native longs
+        while self.x.XCheckTypedEvent(self.display, self._clipboard_event, C.byref(storage)):
+            self._clipboard_revision += 1
+        return self._clipboard_revision
+
+    def clipboard_text(self):
+        try:
+            result = subprocess.run(["xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING"],
+                                    env=desktop_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    check=True, timeout=1)
+            return result.stdout.decode("utf-8")
+        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+            raise RuntimeError("X11 剪貼簿目前沒有可讀取的文字。") from exc
+
+    def copy_text(self, text):
+        self._text_command(["xclip", "-selection", "clipboard", "-in", "-target", "UTF8_STRING"], text)
+
+    def apply(self, event, monitor=None):
         # Desktop.apply validates the event and refreshes geometry before dispatch.
         kind = event["kind"]
         if kind == "release":
             self.release_all()
             return
+        if kind == "text":
+            # Unicode may need a temporary X key mapping. Give the focused app time
+            # to consume each mapping before xdotool restores the original one.
+            self._text_command(["xdotool", "type", "--clearmodifiers", "--delay", "12", "--file", "-"], event["text"])
+            return
         if "x" in event:
-            x = round(event["x"] * (self.size[0] - 1))
-            y = round(event["y"] * (self.size[1] - 1))
+            width, height = self.size
+            target = monitor or Monitor("", (0, 0, width, height))
+            x, y = target.position(event["x"], event["y"])
             if not self.xt.XTestFakeMotionEvent(self.display, self.screen, x, y, 0):
                 raise RuntimeError("XTEST 無法移動游標")
         if kind == "button":

@@ -7,11 +7,17 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
+import platform
+import socket
 from pathlib import Path
 import secrets
-from time import monotonic
+import subprocess
+from time import monotonic, perf_counter, sleep
 
 from aiohttp import web, WSMsgType
+from native.linux import X11SessionError
+from native.desktop import validate_event
 
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -33,6 +39,15 @@ def matches(provided, expected):
 
 
 @dataclass
+class CopyWatch:
+    context: int
+    serial: int
+    revision: int | None
+    deadline: float
+    task: asyncio.Task | None = None
+
+
+@dataclass
 class Peer:
     id: str
     name: str
@@ -41,6 +56,17 @@ class Peer:
     approved: bool = False
     control: bool = False
     allow_privacy: bool = False
+    focus_task: object = None
+    screenshot_after: float = 0.0
+    copy_watch: CopyWatch | None = None
+    copy_version: int = 0
+    copy_time: float = 0.0
+    menu_context: int = 0
+    menu_until: float = 0.0
+    clipboard_task: asyncio.Task | None = None
+    clipboard_rev: int | None = None
+    ignore_clipboard_rev: int | None = None
+    last_clipboard_text: str | None = None
 
 
 async def send(socket, kind, **fields):
@@ -57,10 +83,16 @@ async def error(socket, message, **fields):
 
 
 class Room:
-    def __init__(self, token, desktop, ice_servers):
+    def __init__(self, token, desktop, ice_servers, primary_capture=None):
         self.token = token
         self.desktop = desktop
         self.ice_servers = ice_servers
+        self.last_capture = 0.0
+        self.previous_capture = None
+        self.primary_capture = primary_capture
+        self.monitors = {}
+        self.frame_task = None
+        self.capture_wake = asyncio.Event()
         self.host = None
         self.code = None
         self.peers = {}
@@ -68,6 +100,31 @@ class Room:
         self.connections = set()
         self.attempts = {}
         self.cleanup_tasks = set()
+        self.screenshot_task = None
+
+    @property
+    def windows_screenshots(self):
+        return getattr(self.primary_capture, "windows_screenshots", False) is True
+
+    def host_capabilities(self):
+        capabilities = self.desktop.capabilities
+        blocked = getattr(self.primary_capture, "capture_blocked", None)
+        if blocked:
+            return {**capabilities, "captureBlocked": blocked}
+        return capabilities
+
+    async def take_screenshot(self, peer, mode, monitor):
+        if self.peers.get(peer.id) is not peer or not peer.control:
+            return
+        try:
+            filename = await self.primary_capture.screenshot(mode, monitor)
+        except (OSError, RuntimeError, ValueError):
+            LOG.exception("Failed to capture a local Windows screenshot")
+            message = ("無法開啟 Windows 截圖工具。" if mode == "snip" else
+                       "無法把截圖存到 Windows。請確認電腦畫面和截圖資料夾可以使用。")
+            await send(peer.socket, "screenshot-result", error=message)
+        else:
+            await send(peer.socket, "screenshot-result", mode=mode, filename=filename)
 
     def finish_disconnect(self, operation):
         # A dropped TCP connection can cancel its aiohttp request handler
@@ -102,8 +159,13 @@ class Room:
     async def remove_peer(self, peer, *, reason="left"):
         if self.peers.pop(peer.id, None) is None:
             return
+        if peer.focus_task: peer.focus_task.cancel()
+        if peer.clipboard_task: peer.clipboard_task.cancel()
+        self.stop_copy(peer)
         host = self.host
         private = self.privacy
+        if not any(p.approved for p in self.peers.values()):
+            await self.stop_capture()
         if peer.control:
             self.release_control()
         await asyncio.gather(send(peer.socket, reason, id=peer.id), send(host, reason, id=peer.id))
@@ -118,6 +180,11 @@ class Room:
         self.code = None
         peers = list(self.peers.values())
         self.peers.clear()
+        for p in peers:
+            if p.focus_task: p.focus_task.cancel()
+            if p.clipboard_task: p.clipboard_task.cancel()
+            self.stop_copy(p)
+        await self.stop_capture()
         self.release_control()
         await asyncio.gather(*(send(p.socket, "left", id=p.id) for p in peers))
         await asyncio.gather(*(p.socket.close() for p in peers))
@@ -139,9 +206,212 @@ class Room:
                 reason = str(exc)
         await send(host, "privacy", enabled=self.privacy, **({"error": reason} if reason else {}))
 
+    def display_state(self):
+        try:
+            monitors = self.primary_capture.displays() if hasattr(self.primary_capture, "displays") else []
+        except (OSError, RuntimeError):
+            monitors = []
+        self.monitors = {monitor.id: monitor for monitor in monitors}
+        return [{"id": monitor.id, "primary": monitor.primary} for monitor in monitors]
+
+    async def capture_frame(self, host, fps, edge, sharp, monitor, frame, skip_duplicate, motion=False):
+        try:
+            interval = 1 / fps
+            deadline = self.last_capture + interval
+            delay = deadline - perf_counter()
+            if delay > 0:
+                if self.capture_wake.is_set():
+                    self.capture_wake.clear()
+                elif os.name == "nt" and fps > 60 and delay <= 0.02:
+                    # CPython's Windows sleep uses a high-resolution waitable timer.
+                    await asyncio.to_thread(sleep, delay)
+                else:
+                    try:
+                        await asyncio.wait_for(self.capture_wake.wait(), timeout=delay)
+                        self.capture_wake.clear()
+                    except TimeoutError:
+                        pass
+            # Preserve sub-millisecond pacing across timer wakeups. A stalled
+            # capture must not create a backlog of deadlines to catch up with.
+            self.last_capture = max(deadline, perf_counter() - min(0.002, interval / 4))
+            profile = {"edge": edge, "sharp": sharp}
+            if monitor is not None:
+                profile["monitor"] = monitor
+            if getattr(self.primary_capture, "supports_fast_frame", False):
+                profile["motion"] = motion
+                profile["skip_duplicate"] = skip_duplicate
+            data = await self.primary_capture.frame(**profile)
+            if host is self.host and any(p.approved for p in self.peers.values()):
+                if data is None:
+                    self.frame_task = None
+                    return await send(host, "capture-unchanged", frame=frame)
+                captured = (monitor, edge, sharp, motion, data)
+                unchanged = skip_duplicate and captured == self.previous_capture
+                self.previous_capture = captured
+                self.frame_task = None
+                if unchanged:
+                    return await send(host, "capture-unchanged", frame=frame)
+                if frame:
+                    data = frame.to_bytes(4, "big") + data
+                await host.send_bytes(data)
+        except (RuntimeError, OSError, EOFError, TimeoutError, subprocess.SubprocessError) as exc:
+            if host is self.host:
+                await send(host, "capture-error", frame=frame, message=str(exc) or "無法擷取主螢幕。",
+                           reason=(exc.reason if isinstance(exc, X11SessionError) else
+                                   "permission" if isinstance(exc, PermissionError) else "unavailable"))
+
+    async def stop_capture(self):
+        self.previous_capture = None
+        if self.frame_task is not None:
+            self.frame_task.cancel()
+            await asyncio.gather(self.frame_task, return_exceptions=True)
+            self.frame_task = None
+        if self.primary_capture is not None:
+            await self.primary_capture.stop()
+
+    async def check_keyboard(self, peer, serial):
+        editable = False
+        try:
+            for delay in (0.09, 0.20):
+                await asyncio.sleep(delay)
+                editable = await asyncio.to_thread(self.desktop.editable_focus)
+                if editable:
+                    break
+        except (OSError,RuntimeError):
+            editable = False
+        if self.peers.get(peer.id) is peer and peer.control:
+            await send(peer.socket,"keyboard",editable=editable,serial=serial)
+
+    def stop_copy(self, peer):
+        if peer.copy_watch:
+            peer.copy_watch.task.cancel()
+            peer.copy_watch = None
+
+    def clipboard_revision(self):
+        try:
+            return self.desktop.clipboard_revision()
+        except (AttributeError, ImportError, RuntimeError, OSError):
+            return None
+
+    def arm_copy(self, peer, event):
+        # Only look for a new clipboard owner after remote Copy or a menu click.
+        # The pre-existing clipboard is never exported on connection or on a failed copy.
+        context = event.get("copyContext")
+        serial = event.get("copySerial", 0)
+        if type(context) is not int or not 0 < context <= 0x7fffffff or type(serial) is not int:
+            return
+        explicit = event.get("kind") == "copy" and 0 < serial <= 0x7fffffff
+        now = monotonic()
+        pressed = event.get("kind") == "button" and event.get("down") is True
+        if pressed and event["button"] == 2:
+            peer.menu_context, peer.menu_until = context, now + 15
+            return
+        menu = pressed and event["button"] == 0 and peer.menu_context == context and now < peer.menu_until
+        peer.menu_context = 0
+        if not (explicit or menu):
+            return
+        deadline = now + 1.5
+        self.stop_copy(peer)
+        watch = CopyWatch(context, serial if explicit else 0, self.clipboard_revision(), deadline)
+        peer.copy_watch = watch
+        watch.task = asyncio.create_task(self.finish_copy(peer, watch))
+
+    async def finish_copy(self, peer, watch):
+        result = None
+        try:
+            while watch.revision is not None and monotonic() < watch.deadline:
+                await asyncio.sleep(0.05)
+                revision = self.clipboard_revision()
+                if revision is None or revision == watch.revision:
+                    continue
+                try:
+                    text = await asyncio.to_thread(self.desktop.clipboard_text)
+                except ValueError:
+                    break
+                except (ImportError, OSError, RuntimeError):
+                    # Clipboard owners can advertise text before it is available.
+                    continue
+                if revision == self.clipboard_revision():
+                    result = text
+                    peer.clipboard_rev = revision
+                    peer.last_clipboard_text = text
+                    break
+            if (self.peers.get(peer.id) is peer and peer.control and peer.copy_watch is watch
+                    and (result is not None or watch.serial)):
+                if result is not None:
+                    peer.copy_version += 1
+                    peer.copy_time = monotonic()
+                await send(self.host, "remote-copy", id=peer.id, context=watch.context, serial=watch.serial, version=peer.copy_version,
+                           **({"text": result} if result is not None else
+                              {"error": "未取得新複製的文字。請選取 1 至 8192 個字元的純文字後再試一次。"}))
+        finally:
+            if peer.copy_watch is watch:
+                peer.copy_watch = None
+
+    async def watch_clipboard(self, peer):
+        """Continuously forward fresh host clipboard text changes to the authorized controller."""
+        try:
+            while self.peers.get(peer.id) is peer and peer.control:
+                await asyncio.sleep(0.22)
+                if self.peers.get(peer.id) is not peer or not peer.control:
+                    return
+                if peer.copy_watch is not None:
+                    continue
+                revision = self.clipboard_revision()
+                if revision is None or revision == peer.clipboard_rev:
+                    continue
+                if revision == peer.ignore_clipboard_rev:
+                    peer.clipboard_rev = revision
+                    continue
+                try:
+                    text = await asyncio.to_thread(self.desktop.clipboard_text)
+                except ValueError:
+                    peer.clipboard_rev = revision
+                    continue
+                except (AttributeError, ImportError, OSError, RuntimeError):
+                    continue
+                if revision != self.clipboard_revision():
+                    continue
+                peer.clipboard_rev = revision
+                if text == peer.last_clipboard_text:
+                    continue
+                peer.last_clipboard_text = text
+                peer.copy_version += 1
+                peer.copy_time = monotonic()
+                await send(self.host, "clipboard-sync", id=peer.id, version=peer.copy_version, text=text)
+        except asyncio.CancelledError:
+            return
+
     async def host_message(self, message):
         host = self.host
         kind = message.get("type")
+        if kind == "capabilities":
+            return await send(host, "capabilities", capabilities=self.host_capabilities(), screens=self.display_state())
+        if kind == "primary-frame":
+            if self.primary_capture and any(p.approved for p in self.peers.values()):
+                frame = message.get("frame", 0)
+                if type(frame) is not int or not 0 <= frame <= 0xffffffff:
+                    return
+                if self.frame_task is None or self.frame_task.done():
+                    edge = message.get("edge")
+                    if edge == 3840:  # Legacy viewer requesting its former highest setting.
+                        edge = 2560
+                    if edge not in (960, 1280, 1920, 2560):
+                        edge = 1920
+                    fps = message.get("fps")
+                    if type(fps) is not int or not 30 <= fps <= 120:
+                        fps = 30
+                    screen = message.get("screen")
+                    monitor = self.monitors.get(screen) if isinstance(screen, str) else None
+                    if screen is not None and monitor is None:
+                        return await send(host, "screen-changed", frame=frame, screens=self.display_state())
+                    self.frame_task = asyncio.create_task(self.capture_frame(
+                        host, fps, int(edge), message.get("sharp") is True, monitor, frame,
+                        bool(frame and message.get("skipDuplicate") is True),
+                        message.get("motion") is True))
+                elif frame:
+                    return await send(host, "capture-busy", frame=frame)
+            return
         if kind == "privacy":
             return await self.privacy_request(message)
         peer_id = message.get("id")
@@ -156,17 +426,80 @@ class Room:
                 return await error(host, "控制權設定無效。", id=peer.id)
             if control and (not self.desktop.capabilities.get("control") or
                             any(p.control for p in self.peers.values())):
-                return await error(host, "目前無法授予控制權。請確認主機支援遠端輸入，且其他裝置已結束控制。", id=peer.id)
+                return await error(host, "目前無法授予控制權。請確認主機支援遠端輸入，且其他裝置已結束控制。",
+                                   id=peer.id, code="control-unavailable", capabilities=self.desktop.capabilities)
             peer.approved, peer.control = True, control
             peer.allow_privacy = control and message.get("allowPrivacy") is True
+            if control:
+                peer.clipboard_rev = self.clipboard_revision()
+                if peer.clipboard_rev is not None:
+                    peer.clipboard_task = asyncio.create_task(self.watch_clipboard(peer))
             fields = {"id": peer.id, "control": control, "iceServers": self.ice_servers}
             await asyncio.gather(send(host, "approved", **fields), send(peer.socket, "approved", **fields))
         elif kind == "signal" and peer.approved and isinstance(message.get("data"), dict):
             await send(peer.socket, "signal", id=peer.id, data=message["data"])
+        elif kind == "screenshot":
+            mode, screen = message.get("mode"), message.get("screen")
+            if not (peer.control and self.windows_screenshots and mode in ("save", "snip")):
+                return await send(peer.socket, "screenshot-result", error="這個連線無法在 Windows 截圖。")
+            monitor = self.monitors.get(screen) if isinstance(screen, str) else None
+            if screen is not None and monitor is None:
+                return await send(peer.socket, "screenshot-result", error="選取的螢幕已離線。")
+            now = monotonic()
+            if now < peer.screenshot_after or (self.screenshot_task and not self.screenshot_task.done()):
+                return await send(peer.socket, "screenshot-result", error="請稍候再截圖。")
+            peer.screenshot_after = now + 0.65
+            self.screenshot_task = asyncio.create_task(self.take_screenshot(peer, mode, monitor))
         elif kind == "input" and peer.control and isinstance(message.get("event"), dict):
             try:
-                self.desktop.apply(message["event"])
+                event = message["event"]
+                screen = message.get("screen")
+                if screen is not None and (not isinstance(screen, str) or screen not in self.monitors):
+                    return
+                if "copyContext" in event:
+                    validate_event(event)
+                    self.arm_copy(peer, event)
+                if event.get("kind") == "paste":
+                    watch = peer.copy_watch
+                    if event.get("fromShortcut") is True and (
+                        (event.get("seenCopy", 0) != peer.copy_version and monotonic() - peer.copy_time < 1.5) or
+                        (watch and watch.revision is not None and self.clipboard_revision() not in (None, watch.revision))
+                    ):
+                        event = {"kind": "paste-remote"}
+                    else:
+                        self.stop_copy(peer)  # Do not echo a tablet-to-computer paste.
+                if event.get("kind") == "clipboard-set":
+                    self.stop_copy(peer)
+                    self.desktop.apply(event)
+                    rev = self.clipboard_revision()
+                    peer.ignore_clipboard_rev = rev
+                    peer.clipboard_rev = rev
+                    peer.last_clipboard_text = event["text"]
+                    return
+                if screen is None:
+                    self.desktop.apply(event)
+                else:
+                    self.desktop.apply(event, self.monitors[screen])
+                if event.get("kind") in ("button", "key", "wheel", "text", "paste", "paste-remote"):
+                    self.capture_wake.set()
+                if event.get("kind") == "paste":
+                    rev = self.clipboard_revision()
+                    peer.ignore_clipboard_rev = rev
+                    peer.clipboard_rev = rev
+                    peer.last_clipboard_text = event["text"]
+                    return await send(peer.socket, "paste-result")
+                serial = event.get("tap")
+                if (event.get("kind") == "button" and event.get("down") is False and type(serial) is int
+                        and 0 < serial <= 2147483647 and self.desktop.capabilities.get("keyboard")):
+                    if peer.focus_task: peer.focus_task.cancel()
+                    peer.focus_task = asyncio.create_task(self.check_keyboard(peer, serial))
             except (OSError, ValueError, RuntimeError) as exc:
+                if message["event"].get("kind") == "copy":
+                    self.stop_copy(peer)
+                    return await send(self.host, "remote-copy", id=peer.id, context=event.get("copyContext"),
+                                      serial=event.get("copySerial"), error="電腦無法複製選取的文字。")
+                if message["event"].get("kind") in ("paste", "paste-remote"):
+                    return await send(peer.socket, "paste-result", error="電腦無法貼上文字，請確認輸入位置後再試一次。")
                 await error(host, str(exc), id=peer.id)
         else:
             await error(host, "此裝置的權限無法執行這個操作。", id=peer.id)
@@ -200,7 +533,7 @@ class Room:
             raise web.HTTPForbidden(text="請直接在瀏覽器分頁中開啟主機網址。")
         if not self.can_connect(request.remote):
             raise web.HTTPTooManyRequests(text="連線過於頻繁，請在一分鐘後再試。")
-        socket = web.WebSocketResponse(heartbeat=20, max_msg_size=96 * 1024, timeout=2, compress=False)
+        socket = web.WebSocketResponse(heartbeat=20, max_msg_size=256 * 1024, timeout=2, compress=False)
         await socket.prepare(request)
         self.connections.add(socket)
         peer = None
@@ -213,8 +546,10 @@ class Room:
                     is_loopback(request.remote) and matches(message.get("token"), self.token)):
                 self.host = socket
                 self.code = secrets.token_urlsafe(12)
-                await send(socket, "hosted", code=self.code, capabilities=self.desktop.capabilities,
-                           iceServers=self.ice_servers)
+                await send(socket, "hosted", code=self.code, capabilities=self.host_capabilities(),
+                           iceServers=self.ice_servers, primaryCapture=self.primary_capture is not None,
+                           screens=self.display_state(), captureSequence=True,
+                           windowsScreenshots=self.windows_screenshots)
             elif (message.get("type") == "join" and self.host is not None and
                   matches(message.get("code"), self.code) and len(self.peers) < MAX_PEERS):
                 name = message.get("name")
@@ -224,7 +559,8 @@ class Room:
                 peer = Peer(secrets.token_urlsafe(12), name.strip(), socket, monotonic())
                 self.peers[peer.id] = peer
                 host = self.host
-                await send(socket, "pending", id=peer.id)
+                fields = {"capabilities": self.host_capabilities()} if self.primary_capture and is_loopback(request.remote) else {}
+                await send(socket, "pending", id=peer.id, **fields)
                 await send(host, "request", id=peer.id, name=peer.name)
             else:
                 await error(socket, "無法配對。請確認主機已開啟分享、邀請碼正確，且仍有空位。")
@@ -240,7 +576,7 @@ class Room:
                 if now - window_start >= 1:
                     window_start, count = now, 0
                 count += 1
-                if count > (600 if self.host is socket else 120):
+                if count > (1200 if self.host is socket else 120):
                     await error(socket, "訊息過於頻繁，連線已中止。")
                     break
                 if self.host is socket:
@@ -275,20 +611,139 @@ def decode(frame):
 async def headers(request, handler):
     response = await handler(request)
     if not response.prepared:
+        online = request.path == "/online.html"
+        connections = "'self' wss: ws://localhost:* ws://127.0.0.1:*" if online else "'self'"
         response.headers.update({
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                       "img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; "
+                                       f"img-src 'self' data: blob:; media-src 'self' blob:; connect-src {connections}; "
                                        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     return response
 
 
-def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR):
-    room = Room(token, desktop, ice_servers or [])
+def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_store=None, primary_capture=None, updater=None):
+    room = Room(token, desktop, ice_servers or [], primary_capture)
     app = web.Application(middlewares=[headers])
+
+    def require_local_host(request):
+        if (not is_loopback(request.remote) or request.headers.get("Origin") != f"{request.scheme}://{request.host}"
+                or not matches(request.headers.get("X-Host-Token"), token)):
+            raise web.HTTPForbidden()
+
+    if primary_capture is not None and platform.system() == "Windows":
+        from native.virtual_display import open_setup
+        display_setup = asyncio.Lock()
+
+        async def configure_display(request):
+            require_local_host(request)
+            if display_setup.locked():
+                raise web.HTTPConflict(text="虛擬顯示器工具正在下載。")
+            async with display_setup:
+                try:
+                    await asyncio.to_thread(open_setup)
+                except (ValueError, OSError) as exc:
+                    return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"opened": True})
+
+        app.router.add_post("/api/virtual-display/setup", configure_display)
+
+    if primary_capture is not None and platform.system() == "Darwin":
+        from native.macos import running_app
+        relaunching = False
+
+        def quit_after_response():
+            raise web.GracefulExit()
+
+        async def mac_permissions(request):
+            nonlocal relaunching
+            require_local_host(request)
+            data = await request.json()
+            action = data.get("action") if isinstance(data, dict) else None
+            if action not in ("check", "request", "relaunch"):
+                raise web.HTTPBadRequest()
+            try:
+                if action == "relaunch":
+                    bundle = running_app()
+                    if not bundle:
+                        raise ValueError("請從原本的終端機重新啟動程式。")
+                    if not relaunching:
+                        relaunching = True
+                        try:
+                            await asyncio.to_thread(subprocess.run, ["/usr/bin/open", "-n", str(bundle)], check=True, timeout=10)
+                        except (OSError, subprocess.SubprocessError):
+                            relaunching = False
+                            raise
+                        asyncio.get_running_loop().call_later(1, quit_after_response)
+                    return web.json_response({"relaunching": True})
+                if action == "request":
+                    await asyncio.to_thread(desktop.request_control)
+                return web.json_response(desktop.mac_permissions())
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+
+        app.router.add_post("/api/mac-permissions", mac_permissions)
+    if device_store is not None:
+        from .pairings import update
+        async def paired_devices(request):
+            require_local_host(request)
+            try:
+                data = await request.json()
+                if not isinstance(data, dict):
+                    raise ValueError("裝置資料無效")
+                if data.get("action") == "self":
+                    return web.json_response({"name": socket.gethostname()[:48], "platform": platform.system(),
+                                              "relay": os.environ.get("REMOTE_RELAY_URL", "")})
+                devices = await asyncio.to_thread(update, device_store, data.get("action"), data.get("item", {}))
+            except ValueError as error:
+                raise web.HTTPBadRequest(text=str(error))
+            return web.json_response(devices)
+        app.router.add_post("/api/paired", paired_devices)
+    if updater is not None:
+        async def software_update(request):
+            require_local_host(request)
+            try:
+                payload = await request.json()
+                action = payload.get("action") if isinstance(payload, dict) else None
+                result = await updater.run(action, lambda: bool(room.peers))
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response(result)
+        app.router.add_post("/api/update", software_update)
+
+    async def local_clipboard(request):
+        require_local_host(request)
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="剪貼簿資料格式錯誤。")
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(text="剪貼簿資料格式錯誤。")
+        action = payload.get("action")
+        if action == "revision":
+            rev = room.clipboard_revision()
+            return web.json_response({"revision": rev, "supported": rev is not None})
+        if action == "read":
+            rev = room.clipboard_revision()
+            try:
+                text = await asyncio.to_thread(desktop.clipboard_text)
+            except (AttributeError, ImportError, OSError, RuntimeError, ValueError):
+                text = None
+            return web.json_response({"revision": rev, "text": text})
+        if action == "write":
+            text = payload.get("text")
+            try:
+                await asyncio.to_thread(desktop.copy_text, text)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            except (AttributeError, ImportError, OSError, RuntimeError) as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"ok": True, "revision": room.clipboard_revision()})
+        raise web.HTTPBadRequest(text="不支援的剪貼簿操作。")
+
+    app.router.add_post("/api/clipboard", local_clipboard)
     app.router.add_get("/ws", room.websocket)
     async def index(_):
         return web.FileResponse(web_dir / "index.html")
@@ -310,6 +765,8 @@ def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR):
         await asyncio.gather(*(ws.close() for ws in list(room.connections)))
         if room.cleanup_tasks:
             await asyncio.gather(*list(room.cleanup_tasks))
+        if room.screenshot_task:
+            await room.screenshot_task
         room.release_control()
 
     app.cleanup_ctx.append(housekeeping)

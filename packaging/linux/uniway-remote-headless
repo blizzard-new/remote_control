@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unit=uniway-remote-headless.service
+case "${1:-status}" in
+  enable)
+    for exe in Xvfb xvfb-run xauth dbus-run-session xfce4-session xfwm4; do
+      if ! command -v "$exe" >/dev/null; then
+        echo '請先安裝虛擬桌面套件：sudo apt install xvfb xauth dbus-x11 xfce4 xfce4-terminal gir1.2-webkit2-4.1' >&2
+        exit 1
+      fi
+    done
+    /usr/bin/python3 -I -c "import gi; gi.require_version('WebKit2','4.1'); from gi.repository import WebKit2" || {
+      echo '請安裝 gir1.2-webkit2-4.1。' >&2; exit 1;
+    }
+    if [[ $EUID -eq 0 ]]; then echo '請用平常完成配對的桌面使用者執行。' >&2; exit 1; fi
+    loginctl enable-linger "$(id -un)"
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$unit"
+    ;;
+  disable) systemctl --user disable --now "$unit" ;;
+  status) exec systemctl --user status "$unit" ;;
+  run)
+    [[ $EUID -ne 0 ]] || exit 1
+    unset WAYLAND_DISPLAY SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS XDG_SESSION_ID
+    export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE
+    export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/uniway-remote-virtual"
+    export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/uniway-remote-virtual"
+    mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+    exec xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' dbus-run-session -- "$0" session
+    ;;
+  session)
+    xfce4-session &
+    desktop_pid=$!
+    /usr/bin/uniway-remote --virtual-session &
+    host_pid=$!
+    trap 'kill "$host_pid" "$desktop_pid" 2>/dev/null || true' EXIT
+    wait -n "$desktop_pid" "$host_pid" || true
+    exit 1
+    ;;
+  *) echo '使用方式：uniway-remote-headless enable | disable | status' >&2; exit 2 ;;
+esac
