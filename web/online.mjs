@@ -39,7 +39,8 @@ $("hostbox").hidden = !token;
 if (token) $("lan").href = "/#host=" + encodeURIComponent(token);
 $("relay").value = localStorage.getItem("rc-relay") || DEFAULT_RELAY;
 const canvas = $("picture"),
-  ctx = canvas.getContext("2d");
+  ctx = canvas.getContext("2d"),
+  directVideo = $("direct-video");
 const closeTools = floatingTools($("viewer-tools-space"), $("viewer-tools-toggle"), $("viewer-tools"));
 let hostSession = null;
 let viewerSession = null;
@@ -406,6 +407,12 @@ function closeSession(s, message) {
     $("paste-dialog").close();
     $("paste-button").hidden = $("copy-button").hidden = $("save-copy").hidden = true;
     resetRemoteCopy(s);
+    clearInterval(s.clipboardPoll);
+    s.clipboardPoll = null;
+    if (directVideo) {
+      directVideo.hidden = true;
+      directVideo.srcObject = null;
+    }
     viewerSession = null;
     mobileView(false);
     $("keyboard-button").hidden =
@@ -445,14 +452,17 @@ function closeSession(s, message) {
     p.row?.remove();
     clearTimeout(p.avcTimer);
     p.ws?.close();
+    p.dc?.close();
     p.pc?.close();
     clearTimeout(p.timeout);
     clearTimeout(p.retryApproval);
     p.video?.pause();
     if (p.decoder && p.decoder.state !== "closed") p.decoder.close();
+    if (p.avcEncoder && p.avcEncoder.state !== "closed") p.avcEncoder.close();
   }
   clearTimeout(s.deadline);
   clearTimeout(s.retryTimer);
+  clearTimeout(s.settleTimer);
   clearInterval(s.frames);
   clearInterval(s.captureTimer);
   clearInterval(s.permissionTimer);
@@ -609,8 +619,11 @@ function peerLeft(s, id) {
     s.reading = false;
     s.hasFrame = false;
   }
+  p.dc?.close();
   p.pc?.close();
   p.video?.pause();
+  if (p.decoder && p.decoder.state !== "closed") p.decoder.close();
+  if (p.avcEncoder && p.avcEncoder.state !== "closed") p.avcEncoder.close();
   clearTimeout(p.timeout);
   p.row?.remove();
   placeHostRequests();
@@ -654,6 +667,7 @@ async function connectRelay(s) {
           viewOnly: !!s.viewOnly,
           monitorControls: true,
           avc: false,
+          desktopAvc: typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function",
           frameParts: true,
           jpegRows: true,
           jpegWindow: true,
@@ -725,7 +739,7 @@ async function connectRelay(s) {
       const p = s.peers.get(id);
       if (!p) return;
       if (type === 3 && !s.host && p.approved && !p.noAVC) {
-        receiveVideo(s, p, data);
+        if (!p.direct && !p.waitingScreen) receiveVideo(s, p, data);
         return;
       }
       if (type === 7 && !s.host && p.approved && data.length > 4 && data.length <= SINGLE_IMAGE + 4) {
@@ -753,7 +767,8 @@ async function connectRelay(s) {
         if (image) {
           // Ordered relay delivery lets even a superseded paint serve as a reference.
           if (p.rollingRows) p.receivedBase = { serial, image };
-          receiveJpeg(s, p, image).finally(ack);
+          ack();
+          receiveJpeg(s, p, image);
         } else {
           s.relay.json(id, { t: "need-full-image" });
           ack();
@@ -768,6 +783,33 @@ async function connectRelay(s) {
       }
       if (type !== 1 || data.length > 96000) return;
       const m = JSON.parse(decoder.decode(data));
+      await handlePeerJson(s, p, m, { address, fromDirect: false });
+    },
+  };
+  if (s.host) {
+    s.relay = transport = new HostChannels(address, events);
+    await refreshDevices();
+    if (current(s)) await s.relay.start(contacts);
+  } else {
+    s.relay = transport = new Relay(address, false, s.invite, events);
+    await s.relay.start();
+  }
+}
+function sendControl(s, p, message) {
+  if (!current(s) || !p || s.peers.get(p.id) !== p) return;
+  if (p.dc?.readyState === "open" && p.dc.bufferedAmount < 128 * 1024) {
+    try {
+      p.dc.send(JSON.stringify(message));
+      return;
+    } catch {
+      /* Fall back to the encrypted relay channel. */
+    }
+  }
+  s.relay?.json(p.id, message);
+}
+async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false } = {}) {
+  const id = p.id;
+  if (fromDirect && !p.approved) return;
       if (
         !s.host &&
         p.approved &&
@@ -849,7 +891,7 @@ async function connectRelay(s) {
         return;
       }
       if (s.host) {
-        if (m.t === "request" && !p.requested) {
+        if (!fromDirect && m.t === "request" && !p.requested) {
           p.requested = true;
           if (p.pair && !p.pair.saved && m.resume?.length) {
             const proof = await resumeAnswer(
@@ -863,6 +905,7 @@ async function connectRelay(s) {
           }
           p.profile = profile(m);
           p.nativeDetail = m.nativeDetail === true && m.frameParts === true;
+          p.desktopAvc = m.desktopAvc === true;
           p.frameParts = m.frameParts === true;
           p.jpegRows = p.frameParts && m.jpegRows === true;
           p.jpegWindow = p.jpegRows && m.jpegWindow === true;
@@ -874,7 +917,7 @@ async function connectRelay(s) {
             m.screenRequest === true && p.platform === "Android";
           return request(s, p, safeText(m.name, 48));
         }
-        if (m.t === "view-only" && p.localId && !p.approved && !p.claiming) {
+        if (!fromDirect && m.t === "view-only" && p.localId && !p.approved && !p.claiming) {
           p.viewOnly = true;
           renderRequest(s, p);
           return;
@@ -883,6 +926,7 @@ async function connectRelay(s) {
         if (m.t === "need-full-image" && p.jpegRows) {
           p.jpegBase = null;
           p.lastImage = null;
+          p.forceAvcKey = true;
           return;
         }
         if (m.t === "image-received")
@@ -894,7 +938,14 @@ async function connectRelay(s) {
         if (m.t === "quality") {
           p.lastImage = null;
           p.profile = profile(m);
-          if (detailStream(p)) p.direct = false;
+          if (m.avc === false) {
+            p.noAVC = true;
+            closeAvcEncoder(p);
+          } else if (m.avc === true && p.desktopAvc) {
+            p.noAVC = false;
+          }
+          if (detailStream(p)) closeAvcEncoder(p);
+          p.forceAvcKey = true;
           tuneSender(s, p);
           return nextFrame(s);
         }
@@ -917,11 +968,18 @@ async function connectRelay(s) {
           s.local.send(
             JSON.stringify({ type: "input", id: p.localId, event: m.event, screen: p.screen }),
           );
-        } else if (m.t === "answer" && p.pc) {
+        } else if (!fromDirect && m.t === "answer" && p.pc) {
           await p.pc.setRemoteDescription(m.sdp);
+          await flushIceCandidates(p);
           tuneSender(s, p);
-        } else if (m.t === "direct") p.direct = m.on === true && !detailStream(p);
-      } else if (m.t === "approved" && !p.approved) {
+        } else if (!fromDirect && m.t === "ice" && p.pc && m.candidate) {
+          await acceptIceCandidate(p, m.candidate);
+        } else if (m.t === "direct") {
+          p.direct = m.on === true;
+          if (p.direct) closeAvcEncoder(p);
+          else p.forceAvcKey = true;
+        }
+      } else if (!fromDirect && m.t === "approved" && !p.approved) {
         p.name = safeText(m.name) || s.pair?.name || "已配對裝置";
         p.platform = platforms.has(m.platform) ? m.platform : s.pair?.platform;
         $("joining").hidden = true;
@@ -979,7 +1037,7 @@ async function connectRelay(s) {
               screenshotStatus(s, "未收到 Windows 的截圖結果。");
             }, 10000);
             if (mode === "snip") s.sendInput?.({kind: "release"});
-            s.relay.json(id, { t: "screenshot", mode, screen: p.screen });
+            sendControl(s, p, { t: "screenshot", mode, screen: p.screen });
             return true;
           };
           window.ViewerScreen?.setScreenshotEnabled?.(true);
@@ -989,7 +1047,11 @@ async function connectRelay(s) {
         p.nativeDetail = m.nativeDetail === true;
         p.profile = profile(null, p.maxFps);
         if (profile().fps > 60 && p.maxFps === 120)
-          s.relay.json(p.id, { t: "quality", ...profile(), avc: false });
+          sendControl(s, p, {
+            t: "quality",
+            ...profile(),
+            avc: !p.noAVC && p.platform !== "Android" && typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function",
+          });
         $("view-mode").hidden = p.control;
         $("ask-control").hidden =
           p.control || p.platform !== "Android" || !s.pair || !m.remembered;
@@ -1026,7 +1088,7 @@ async function connectRelay(s) {
         if (p.control) {
           s.inputPacer = paceInput((event) => {
             if (current(s) && s.peers.get(id) === p && s.hasPicture && !s.switchingScreen)
-              s.relay.json(id, { t: "input", event, screen: p.screen });
+              sendControl(s, p, { t: "input", event, screen: p.screen });
           });
           s.canCopy = m.copy === true;
           s.copyContext = ++clipboardSerial;
@@ -1045,11 +1107,18 @@ async function connectRelay(s) {
               if (event.tap) s.tap = event.tap;
               s.sendInput(event);
             },
-            { detectText: m.keyboard === true, repeatDelete: p.platform !== "Android" },
+            {
+              detectText: m.keyboard === true,
+              repeatDelete: p.platform !== "Android",
+              scrollScale: (bounds) => scrollSpeedFactor(bounds),
+            },
           );
+          if (s.canPaste) startControllerClipboardSync(s, p);
         }
       } else if (p.approved && p.control && s.canCopy && m.t === "remote-copy") {
         receiveCopy(s, m);
+      } else if (p.approved && p.control && s.canCopy && m.t === "clipboard-sync") {
+        receiveClipboardSync(s, m);
       } else if (p.approved && p.control && s.canPaste && m.t === "paste-result") {
         screenshotStatus(s, m.error ? safeText(m.error, 100) : "已將文字送到電腦的輸入位置。");
       } else if (p.approved && m.t === "screenshot-result" && s.screenshotTimer) {
@@ -1066,23 +1135,16 @@ async function connectRelay(s) {
           p.waitingScreen = false;
           viewerScreens(s, p, p.screens);
         }
-      } else if (!s.host && p.approved && m.t === "offer") {
+      } else if (!fromDirect && !s.host && p.approved && m.t === "offer") {
         // ICE gathering may take seconds. Let incoming relay frames keep painting meanwhile.
         direct(s, p, m.sdp).catch(() => {
+          p.dc?.close();
           p.pc?.close();
-          p.pc = null;
+          p.dc = p.pc = null;
         });
+      } else if (!fromDirect && !s.host && p.approved && m.t === "ice" && p.pc && m.candidate) {
+        await acceptIceCandidate(p, m.candidate);
       }
-    },
-  };
-  if (s.host) {
-    s.relay = transport = new HostChannels(address, events);
-    await refreshDevices();
-    if (current(s)) await s.relay.start(contacts);
-  } else {
-    s.relay = transport = new Relay(address, false, s.invite, events);
-    await s.relay.start();
-  }
 }
 async function decodeJpeg(bytes) {
   const blob = new Blob([bytes], { type: "image/jpeg" });
@@ -1113,7 +1175,13 @@ function paint(s, p, image, w, h, format) {
     canvas.height = h;
     updateFrameSize();
   }
-  ctx.drawImage(image, 0, 0, w, h);
+  if (format === "direct") {
+    if (directVideo) directVideo.hidden = false;
+    if (image) ctx.drawImage(image, 0, 0, w, h);
+  } else {
+    if (directVideo && !directVideo.hidden) directVideo.hidden = true;
+    ctx.drawImage(image, 0, 0, w, h);
+  }
   if (s.switchingScreen) {
     s.switchingScreen = false;
     $("first-picture").hidden = true;
@@ -1143,7 +1211,7 @@ function paint(s, p, image, w, h, format) {
     typeof EncodedVideoChunk === "function"
   ) {
     p.avcRequested = true;
-    s.relay.json(p.id, { t: "quality", ...profile(null, p.maxFps), avc: true });
+    sendControl(s, p, { t: "quality", ...profile(null, p.maxFps), avc: true });
     p.avcTimer = setTimeout(() => compatibleVideo(s, p), 5000);
   }
   if (s.format !== format || s.reportedWidth !== w || s.reportedHeight !== h) {
@@ -1157,7 +1225,8 @@ function reportPicture(s, p, fps) {
   s.reportedWidth = width;
   s.reportedHeight = height;
   const format = { avc: "H.264", direct: "直連 WebRTC", jpeg: detailStream(p) ? "清晰 JPEG" : "中繼 JPEG" }[s.format];
-  $("stats").textContent = `實收 ${width} × ${height}${fps === undefined ? "" : ` · ${fps} fps`} · ${format}`;
+  const controlPath = p.dc?.readyState === "open" ? " · P2P 控制" : "";
+  $("stats").textContent = `實收 ${width} × ${height}${fps === undefined ? "" : ` · ${fps} fps`} · ${format}${controlPath}`;
   const { edge } = profile();
   $("resolution-note").hidden = Math.max(width, height) >= edge - 1 || Math.min(width, height) >= edge * 9 / 16 - 1;
 }
@@ -1191,15 +1260,15 @@ function request(s, p, name) {
       }
     }
     if (m.type === "keyboard" && p.approved && p.control)
-      s.relay.json(p.id, {
+      sendControl(s, p, {
         t: "keyboard",
         editable: m.editable,
         serial: m.serial,
       });
     if (m.type === "paste-result" && p.approved && p.control)
-      s.relay.json(p.id, {t: "paste-result", error: m.error});
+      sendControl(s, p, {t: "paste-result", error: m.error});
     if (m.type === "screenshot-result" && p.approved && p.control)
-      s.relay.json(p.id, { t: "screenshot-result", mode: m.mode, filename: m.filename, error: m.error });
+      sendControl(s, p, { t: "screenshot-result", mode: m.mode, filename: m.filename, error: m.error });
     if (m.type === "approved") {
       clearTimeout(p.timeout);
       p.control = m.control;
@@ -1383,19 +1452,76 @@ function renderRequest(s, p) {
   $("devices").append(row);
   placeHostRequests();
 }
+function wireDirectChannel(s, p, dc) {
+  p.dc = dc;
+  dc.onopen = () => {
+    if (current(s) && s.peers.get(p.id) === p && !s.host && s.hasPicture)
+      reportPicture(s, p);
+  };
+  dc.onclose = () => {
+    if (p.dc === dc) p.dc = null;
+    if (current(s) && s.peers.get(p.id) === p && !s.host && s.hasPicture)
+      reportPicture(s, p);
+  };
+  dc.onerror = () => { if (p.dc === dc) p.dc = null; };
+  dc.onmessage = ({ data }) => {
+    if (!current(s) || s.peers.get(p.id) !== p || typeof data !== "string" || data.length > 96000) return;
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (!m || typeof m !== "object") return;
+    const allowed = s.host
+      ? ["input", "screenshot", "select-screen", "quality", "direct", "need-full-image"]
+      : ["keyboard", "remote-copy", "clipboard-sync", "paste-result", "screenshot-result", "desktop-screens", "screen-active"];
+    if (!allowed.includes(m.t)) return;
+    handlePeerJson(s, p, m, { fromDirect: true }).catch(() => {});
+  };
+}
+async function acceptIceCandidate(p, candidate) {
+  if (!p.pc) return;
+  if (p.pc.remoteDescription) {
+    await p.pc.addIceCandidate(candidate).catch(() => {});
+  } else {
+    p.pendingIce ??= [];
+    if (p.pendingIce.length < 128) p.pendingIce.push(candidate);
+  }
+}
+async function flushIceCandidates(p) {
+  if (!p.pc?.remoteDescription || !p.pendingIce?.length) return;
+  const queued = p.pendingIce.splice(0);
+  for (const candidate of queued) await p.pc.addIceCandidate(candidate).catch(() => {});
+}
+function hostSharesOneScreen(s) {
+  return new Set([...s.peers.values()].filter((v) => v.approved).map((v) => v.screen)).size <= 1;
+}
 async function direct(s, p, offer) {
   if (typeof RTCPeerConnection === "undefined" || p.pc ||
-      (s.host && (!s.stream || s.screens.length > 1)))
+      (s.host && (!s.stream || !hostSharesOneScreen(s))))
     return;
-  const pc = (p.pc = new RTCPeerConnection({
-    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-  }));
+  const iceServers = s.iceServers?.length
+    ? s.iceServers
+    : [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
+  const pc = (p.pc = new RTCPeerConnection({ iceServers }));
+  p.pendingIce = [];
+  pc.onicecandidate = (e) => {
+    if (e.candidate && current(s) && s.peers.get(p.id) === p && p.pc === pc)
+      s.relay.json(p.id, { t: "ice", candidate: e.candidate.toJSON() });
+  };
   if (s.host) {
     p.sender = pc.addTrack(s.stream.getVideoTracks()[0], s.stream);
+    wireDirectChannel(s, p, pc.createDataChannel("control", { ordered: true }));
     await pc.setLocalDescription(await pc.createOffer());
   } else {
+    pc.ondatachannel = (e) => {
+      if (e.channel.label === "control" && current(s) && s.peers.get(p.id) === p && p.pc === pc)
+        wireDirectChannel(s, p, e.channel);
+    };
     pc.ontrack = (e) => {
-      const v = (p.video = document.createElement("video"));
+      try {
+        if ("playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
+        if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
+      } catch { /* Browser may ignore latency hints. */ }
+      const v = directVideo || document.createElement("video");
+      p.video = v;
       v.muted = true;
       v.playsInline = true;
       v.srcObject = new MediaStream([e.track]);
@@ -1410,18 +1536,19 @@ async function direct(s, p, offer) {
           return;
         const frameTime = metadata?.mediaTime ?? v.currentTime;
         if (
-          !detailStream(p) &&
           v.readyState >= 2 &&
           pc.connectionState === "connected" &&
+          !p.waitingScreen &&
           v.videoWidth > 2 &&
           v.videoHeight > 2 &&
           frameTime !== previousTime
         ) {
           previousTime = frameTime;
-          paint(s, p, v, v.videoWidth, v.videoHeight, "direct");
+          const needSnapshot = !s.hasPicture || canvas.width !== v.videoWidth || canvas.height !== v.videoHeight;
+          paint(s, p, !directVideo || needSnapshot ? v : null, v.videoWidth, v.videoHeight, "direct");
           if (!p.direct) {
             p.direct = true;
-            s.relay.json(p.id, { t: "direct", on: true });
+            sendControl(s, p, { t: "direct", on: true });
           }
         }
         if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw);
@@ -1430,27 +1557,20 @@ async function direct(s, p, offer) {
       draw();
     };
     pc.onconnectionstatechange = () => {
-      if (["failed", "disconnected"].includes(pc.connectionState)) {
+      if (["failed", "disconnected", "closed"].includes(pc.connectionState)) {
+        if (directVideo) {
+          directVideo.hidden = true;
+          directVideo.srcObject = null;
+        }
         p.direct = false;
-        s.relay.json(p.id, { t: "direct", on: false });
+        if (current(s) && s.peers.get(p.id) === p)
+          s.relay.json(p.id, { t: "direct", on: false });
       }
     };
     await pc.setRemoteDescription(offer);
+    await flushIceCandidates(p);
     await pc.setLocalDescription(await pc.createAnswer());
   }
-  if (pc.iceGatheringState !== "complete")
-    await new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        pc.removeEventListener("icegatheringstatechange", changed);
-        resolve();
-      };
-      const changed = () => {
-        if (pc.iceGatheringState === "complete") done();
-      };
-      const timer = setTimeout(done, 3500);
-      pc.addEventListener("icegatheringstatechange", changed);
-    });
   if (current(s) && s.peers.get(p.id) === p && p.pc === pc && pc.signalingState !== "closed")
     s.relay.json(p.id, {
       t: s.host ? "offer" : "answer",
@@ -1659,10 +1779,28 @@ function updateQualityNotice(peer) {
     : "舊版分享端僅支援部分畫質設定。請參考下方實收尺寸。";
   window.ViewerScreen?.setTargetFps?.(profile(null, peer.maxFps).fps);
 }
+function scrollSpeedFactor(bounds) {
+  const raw = $("scroll-speed")?.value || "auto";
+  if (raw === "auto") {
+    if (bounds?.height > 0 && canvas.height > 0)
+      return Math.max(1, Math.min(2.5, canvas.height / bounds.height));
+    return 1;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+{
+  const scrollSelect = $("scroll-speed");
+  if (scrollSelect) {
+    scrollSelect.value = localStorage.getItem("rc-scroll-speed") || "auto";
+    if (!scrollSelect.value) scrollSelect.value = "auto";
+    scrollSelect.onchange = () => localStorage.setItem("rc-scroll-speed", scrollSelect.value);
+  }
+}
 for (const [id, key, defaultValue] of [
   ["quality", "edge", 2560],
-  ["detail-quality", "detail", "sharp"],
-  ["fps", "fps", 30],
+  ["detail-quality", "detail", "balanced"],
+  ["fps", "fps", 60],
 ]) {
   const select = $(id);
   select.value =
@@ -1676,24 +1814,95 @@ for (const [id, key, defaultValue] of [
           const s = viewerSession;
           const settings = profile(null, peer.maxFps);
           peer.profile = settings;
-          if (detailStream(peer)) peer.direct = false;
           updateQualityNotice(peer);
-          const avc = !!peer.avcRequested && !peer.noAVC;
-          if (avc) {
+          const avc = !peer.noAVC && (peer.platform === "Android"
+            ? !!peer.avcRequested
+            : typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function");
+          if (avc && peer.platform === "Android") {
             clearTimeout(peer.avcTimer);
             peer.avcTimer = setTimeout(() => compatibleVideo(s, peer), 5000);
           }
-          s.relay.json(peer.id, { t: "quality", ...settings, avc });
+          sendControl(s, peer, { t: "quality", ...settings, avc });
         }
   };
 }
 function detailStream(peer) {
-  // Sharp desktop mode displays the capture directly, avoiding WebRTC's second
-  // lossy encode and resolution changes. Android hosts keep their H.264 path.
-  return peer.nativeDetail && peer.profile?.sharp;
+  // Sharp mode uses crisp 4:4:4 native JPEG over Relay; when direct WebRTC P2P
+  // is connected, WebRTC delivers high-bitrate 60fps with maintain-resolution.
+  return !peer.direct && peer.nativeDetail && peer.profile?.sharp;
+}
+function canHostAvc(peer) {
+  return !peer.direct && !detailStream(peer) && peer.desktopAvc && !peer.noAVC &&
+    typeof VideoEncoder === "function" && typeof VideoFrame === "function";
+}
+function closeAvcEncoder(p) {
+  if (p.avcEncoder && p.avcEncoder.state !== "closed") {
+    try { p.avcEncoder.close(); } catch { /* Already closed. */ }
+  }
+  p.avcEncoder = null;
+  p.avcConfigKey = null;
+  p.avcStarting = null;
+  p.avcCount = 0;
+}
+async function ensureAvcEncoder(s, p, width, height, fps) {
+  const w = Math.max(2, width & ~1), h = Math.max(2, height & ~1);
+  const key = `${w}x${h}@${fps}`;
+  if (p.avcEncoder && p.avcEncoder.state === "configured" && p.avcConfigKey === key)
+    return p.avcEncoder;
+  if (p.avcStarting) return p.avcStarting;
+  closeAvcEncoder(p);
+  p.avcStarting = (async () => {
+    const bitrate = Math.min(6_000_000, Math.max(1_200_000, Math.round(w * h * fps * 0.08)));
+    const codecs = ["avc1.420033", "avc1.4d0033", "avc1.640033", "avc1.42002a", "avc1.4d002a", "avc1.42e01f"];
+    let chosen = null;
+    for (const hw of ["prefer-hardware", "no-preference"]) {
+      for (const codec of codecs) {
+        const cfg = {
+          codec, width: w, height: h, bitrate, framerate: fps,
+          latencyMode: "realtime", bitrateMode: "variable",
+          hardwareAcceleration: hw, avc: { format: "annexb" },
+        };
+        try {
+          const support = await VideoEncoder.isConfigSupported(cfg);
+          if (support?.supported) { chosen = cfg; break; }
+        } catch { /* Try next profile. */ }
+      }
+      if (chosen) break;
+    }
+    if (!chosen || !current(s) || s.peers.get(p.id) !== p || p.direct || detailStream(p)) {
+      if (!chosen) p.noAVC = true;
+      return null;
+    }
+    const encoder = new VideoEncoder({
+      output(chunk) {
+        if (!current(s) || s.peers.get(p.id) !== p || p.direct || detailStream(p)) return;
+        if (9 + chunk.byteLength > SINGLE_IMAGE) {
+          p.noAVC = true;
+          closeAvcEncoder(p);
+          return;
+        }
+        const packet = new Uint8Array(9 + chunk.byteLength);
+        packet[0] = chunk.type === "key" ? 1 : 0;
+        new DataView(packet.buffer).setBigUint64(1, BigInt(Math.max(0, Math.round(chunk.timestamp))));
+        chunk.copyTo(packet.subarray(9));
+        s.relay.send(p.id, 3, packet);
+      },
+      error() {
+        p.noAVC = true;
+        closeAvcEncoder(p);
+      },
+    });
+    encoder.configure(chosen);
+    p.avcEncoder = encoder;
+    p.avcConfigKey = key;
+    p.avcCount = 0;
+    p.forceAvcKey = true;
+    return encoder;
+  })().finally(() => { p.avcStarting = null; });
+  return p.avcStarting;
 }
 async function tuneSender(s, p) {
-  if (detailStream(p) || !p.sender || !p.profile || !s.hasFrame || p.tuning) return;
+  if (!p.sender || !p.profile || !s.hasFrame || p.tuning) return;
   const { edge, fps, sharp } = p.profile,
     scale = videoScale(s.source.width, s.source.height, edge);
   const key = [edge, fps, sharp, s.source.width, s.source.height].join("/");
@@ -1730,7 +1939,7 @@ function nextFrame(s) {
   // While a relay image is in flight, wait for the writer to request a fresh
   // capture instead of repeatedly capturing and decoding frames it cannot send.
   const peers = [...s.peers.values()].filter((p) => p.approved && !p.ending &&
-    (!p.sendingImage || p.direct || (!detailStream(p) && p.pc?.connectionState === "connected")));
+    (!p.sendingImage || p.direct || canHostAvc(p) || p.pc?.connectionState === "connected"));
   if (!peers.length) return;
   s.reading = true;
   s.captureNumber = ((s.captureNumber || 0) + 1) >>> 0 || 1;
@@ -1742,8 +1951,10 @@ function nextFrame(s) {
   s.captureProfiles = new Map(selected.map((p) => [p.id, p.profile]));
   const settings = selected.map((p) => p.profile);
   const now = performance.now();
+  const needsSharpJpeg = selected.some((p) => detailStream(p));
+  const fastVideoOnly = !needsSharpJpeg && selected.every((p) => p.direct || canHostAvc(p) || p.pc?.connectionState === "connected");
   s.captureEdge = Math.max(...settings.map((p) => p.edge));
-  s.captureSharp = settings.some((p) => p.sharp);
+  s.captureSharp = needsSharpJpeg;
   s.captureFps = Math.min(120, screens.length * Math.max(...settings.map((p) => p.fps)));
   s.local.send(
     JSON.stringify({
@@ -1751,10 +1962,11 @@ function nextFrame(s) {
       ...(s.captureSequence ? {
         frame: s.captureNumber,
         skipDuplicate: selected.every((p) => p.lastImage && now - p.lastImageAt < 2000 &&
-          !p.direct && (detailStream(p) || p.pc?.connectionState !== "connected")),
+          !p.direct && !canHostAvc(p) && p.pc?.connectionState !== "connected"),
       } : {}),
       edge: s.captureEdge,
       sharp: s.captureSharp,
+      motion: fastVideoOnly,
       fps: s.captureFps,
       screen: s.captureScreen,
     }),
@@ -1767,10 +1979,15 @@ function viewerScreens(s, p, screens) {
   const active = p.screens.findIndex((screen) => screen.id === p.screen);
   button.textContent = `螢幕 ${Math.max(1, active + 1)} / ${p.screens.length}`;
   button.disabled = s.switchingScreen === true;
-  if (p.screens.length > 1 || (p.screen && active < 0)) {
+  if (p.screen && active < 0) {
+    p.dc?.close();
     p.pc?.close();
-    p.pc = null;
+    p.dc = p.pc = null;
     p.direct = false;
+    if (directVideo) {
+      directVideo.hidden = true;
+      directVideo.srcObject = null;
+    }
   }
   if ((!p.waitingScreen && p.screen && active < 0) ||
       (p.waitingScreen && !p.screens.some((screen) => screen.id === p.requestedScreen)))
@@ -1792,6 +2009,10 @@ function waitForScreen(s, p, screen) {
   keyboard(false);
   p.nextJpeg = null;
   p.receivedBase = null;
+  p.needKey = true;
+  if (directVideo) {
+    directVideo.hidden = true;
+  }
   p.waitingScreen = true;
   p.requestedScreen = screen;
   p.screenRevision = (p.screenRevision || 0) + 1;
@@ -1807,24 +2028,35 @@ function selectHostScreen(s, p, screen) {
   p.screen = screen;
   s.relay.cancelImage(p.id);
   p.jpegBase = null;
+  p.forceAvcKey = true;
   p.hasSwitched = true;
   p.pendingScreen = true;
   p.lastImage = null;
   p.nextFrame = 0;
+  if (!hostSharesOneScreen(s)) {
+    for (const peer of s.peers.values()) {
+      if (peer.pc) {
+        peer.dc?.close();
+        peer.pc.close();
+        peer.dc = peer.pc = peer.sender = null;
+        peer.direct = false;
+      }
+    }
+  }
 }
 function updateHostScreens(s, screens) {
   if (!Array.isArray(screens) || JSON.stringify(screens) === JSON.stringify(s.screens)) return;
   s.screens = screens;
   for (const p of s.peers.values()) {
     if (!p.approved) continue;
-    if (screens.length > 1 || !screens.some((screen) => screen.id === p.screen)) {
+    if (!screens.some((screen) => screen.id === p.screen)) {
+      p.dc?.close();
       p.pc?.close();
-      p.pc = p.sender = null;
+      p.dc = p.pc = p.sender = null;
       p.direct = false;
-    }
-    if (!screens.some((screen) => screen.id === p.screen))
       selectHostScreen(s, p, screens[0]?.id ?? null);
-    s.relay.json(p.id, { t: "desktop-screens", screens });
+    }
+    sendControl(s, p, { t: "desktop-screens", screens });
   }
 }
 function startCapture(s) {
@@ -1842,14 +2074,16 @@ function startCapture(s) {
     const peers = [...s.peers.values()].filter((p) => p.approved && p.screen === s.captureScreen);
     // A quality change during native capture applies to the next capture. Re-encoding
     // an obsolete frame wastes a decode and can briefly show the former setting.
+    const avcPeers = peers.filter((p) => s.captureProfiles.get(p.id) === p.profile &&
+      canHostAvc(p) && (p.profile.fps >= s.captureFps || now >= (p.nextFrame || 0)));
     const viewers = peers.filter((p) => s.captureProfiles.get(p.id) === p.profile &&
-      !p.direct && !p.sendingImage && (p.profile.fps >= s.captureFps || now >= (p.nextFrame || 0)));
-    const webRTC = peers.some((p) => !detailStream(p) && p.pc?.connectionState === "connected");
+      !p.direct && !canHostAvc(p) && !p.sendingImage && (p.profile.fps >= s.captureFps || now >= (p.nextFrame || 0)));
+    const webRTC = peers.some((p) => p.pc?.connectionState === "connected");
     let image;
     try {
-      // The native capture is already the correct JPEG for most relay viewers.
-      // Only decode it when WebRTC needs pixels or a viewer requests another profile.
-      if (webRTC || viewers.some((p) => !matchesCapture(p, data)))
+      // The native capture is already the correct JPEG for sharp/JPEG relay viewers.
+      // Only decode it when WebRTC, WebCodecs H.264, or a resized profile needs pixels.
+      if (webRTC || avcPeers.length || viewers.some((p) => !matchesCapture(p, data)))
         image = await decodeJpeg(data);
       if (!current(s) || s.captureNumber !== frame) return;
       s.hasFrame = true;
@@ -1858,10 +2092,59 @@ function startCapture(s) {
           source.width = image.width;
           source.height = image.height;
         }
-        if (track && "contentHint" in track) track.contentHint = s.captureSharp ? "detail" : "motion";
+        const sharpRTC = peers.some((p) => p.pc?.connectionState === "connected" && p.profile?.sharp);
+        if (track && "contentHint" in track) track.contentHint = sharpRTC ? "detail" : "motion";
         source.getContext("2d").drawImage(image, 0, 0);
         track?.requestFrame?.();
-        for (const p of peers) tuneSender(s, p);
+        for (const p of peers) {
+          if (p.pendingScreen && p.direct) {
+            p.pendingScreen = false;
+            sendControl(s, p, { t: "screen-active", screen: p.screen });
+          }
+          tuneSender(s, p);
+        }
+      }
+      for (const p of avcPeers) {
+        if (!image || !current(s) || s.captureNumber !== frame) break;
+        if (s.peers.get(p.id) !== p || p.direct || !canHostAvc(p) || p.screen !== s.captureScreen) continue;
+        const { edge, fps } = p.profile;
+        const scale = videoScale(image.width, image.height, edge);
+        const w = Math.max(2, Math.round(image.width * scale) & ~1);
+        const h = Math.max(2, Math.round(image.height * scale) & ~1);
+        if (p.pendingScreen) {
+          p.pendingScreen = false;
+          sendControl(s, p, { t: "screen-active", screen: p.screen });
+          p.forceAvcKey = true;
+        }
+        const encoder = await ensureAvcEncoder(s, p, w, h, fps);
+        if (!encoder || encoder.state !== "configured" || !current(s) || s.peers.get(p.id) !== p) {
+          // Encoder unavailable on this platform; fall back to JPEG for this peer.
+          if (p.noAVC && !p.sendingImage) viewers.push(p);
+          continue;
+        }
+        if (encoder.encodeQueueSize > 2) {
+          p.forceAvcKey = true;
+          continue;
+        }
+        p.nextFrame = now + 1000 / fps - 1;
+        let frameSource = image;
+        if (image.width !== w || image.height !== h) {
+          fallback.width = w;
+          fallback.height = h;
+          fallback.getContext("2d").drawImage(image, 0, 0, w, h);
+          frameSource = fallback;
+        }
+        const vf = new VideoFrame(frameSource, { timestamp: Math.round(now * 1000) });
+        try {
+          const keyFrame = Boolean(p.forceAvcKey || (p.avcCount++ % Math.max(60, fps * 2) === 0));
+          p.forceAvcKey = false;
+          encoder.encode(vf, { keyFrame });
+        } catch {
+          p.noAVC = true;
+          closeAvcEncoder(p);
+        } finally {
+          vf.close();
+        }
       }
       const encoded = new Map();
       for (const p of viewers) {
@@ -1975,6 +2258,7 @@ function standby() {
         clearTimeout(s.deadline);
         s.localCode = m.code;
         s.cap = m.capabilities;
+        s.iceServers = Array.isArray(m.iceServers) ? m.iceServers : [];
         showHostCaptureStatus(s);
         s.primary = m.primaryCapture;
         s.captureSequence = m.captureSequence === true;
@@ -1990,8 +2274,14 @@ function standby() {
       if (m.type === "remote-copy") {
         const p = [...s.peers.values()].find(peer => peer.localId === m.id);
         if (p?.approved && p.control && !p.pendingScreen && !p.ending)
-          s.relay.json(p.id, {t: "remote-copy", context: m.context, serial: m.serial,
+          sendControl(s, p, {t: "remote-copy", context: m.context, serial: m.serial,
             version: m.version, text: m.text, error: m.error});
+        return;
+      }
+      if (m.type === "clipboard-sync") {
+        const p = [...s.peers.values()].find(peer => peer.localId === m.id);
+        if (p?.approved && p.control && !p.pendingScreen && !p.ending)
+          sendControl(s, p, { t: "clipboard-sync", version: m.version, text: m.text });
         return;
       }
       if (m.type === "screen-changed") {
@@ -2209,6 +2499,9 @@ $("keyboard-button").onclick = () => {
 };
 
 let clipboardSerial = 0;
+function normalizeClipboardText(text) {
+  return typeof text === "string" ? text.replace(/\r\n?/g, "\n") : text;
+}
 function validClipboardText(text) {
   return typeof text === "string" && text.length > 0 && text.length <= 16384 &&
     Array.from(text).length <= 8192 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]/u.test(text);
@@ -2244,17 +2537,56 @@ function copyStored(id, success) {
   screenshotStatus(s, success ? "已複製，可在本機或遠端貼上。" : "已在遠端複製，點「存到本機」可在這台裝置貼上。");
 }
 window.remoteCopyStored = copyStored;
-async function storeCopy(s, manual = false) {
+async function localClipboard(action, text) {
+  if (!token || window.ViewerScreen) return null;
+  try {
+    const response = await fetch("/api/clipboard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Host-Token": token },
+      body: JSON.stringify(text === undefined ? { action } : { action, text }),
+    });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+async function storeCopy(s, manual = false, quiet = false) {
   const id = s.copyDelivery = ++clipboardSerial;
   if (window.ViewerScreen?.writeRemoteClipboard) {
     window.ViewerScreen.writeRemoteClipboard(id, s.remoteText);
     return;
   }
+  const nativeResult = await localClipboard("write", s.remoteText);
+  if (nativeResult?.ok) {
+    if (!current(s) || s.copyDelivery !== id) return;
+    s.lastLocalClipboardRev = nativeResult.revision;
+    s.lastSyncedText = s.remoteText;
+    // Also mirror to browser clipboard when permitted so same-page paste stays consistent.
+    navigator.clipboard?.writeText?.(s.remoteText).catch(() => {});
+    if (quiet) {
+      s.storedCopyVersion = s.copyVersion;
+      $("save-copy").hidden = true;
+    } else {
+      copyStored(id, true);
+    }
+    return;
+  }
   try {
     await navigator.clipboard.writeText(s.remoteText);
-    copyStored(id, true);
+    s.lastSyncedText = s.remoteText;
+    if (quiet) {
+      s.storedCopyVersion = s.copyVersion;
+      $("save-copy").hidden = true;
+    } else {
+      copyStored(id, true);
+    }
   } catch {
-    copyStored(id, false);
+    if (quiet) {
+      $("save-copy").hidden = false;
+    } else {
+      copyStored(id, false);
+    }
     if (manual && current(s) && s.copyDelivery === id) {
       $("copy-text").value = s.remoteText;
       $("copy-dialog").showModal();
@@ -2275,7 +2607,90 @@ function receiveCopy(s, m) {
   }
   s.copyVersion = m.version;
   s.remoteText = m.text;
+  s.lastSyncedText = m.text;
   storeCopy(s);
+}
+function receiveClipboardSync(s, m) {
+  if (!s.hasPicture || s.switchingScreen || !validClipboardText(m.text)) return;
+  if (m.text === s.lastSyncedText) return;
+  s.copyVersion = m.version;
+  s.remoteText = m.text;
+  s.lastSyncedText = m.text;
+  storeCopy(s, false, true);
+}
+async function syncLocalClipboardToHost(s, force = false) {
+  if (!current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen || s.syncingLocalClipboard) return;
+  s.syncingLocalClipboard = true;
+  try {
+    if (token && !window.ViewerScreen) {
+      const check = await localClipboard("revision");
+      if (!current(s) || !check?.supported) return;
+      if (!force && check.revision === s.lastLocalClipboardRev) return;
+      const read = await localClipboard("read");
+      if (!current(s) || !read) return;
+      s.lastLocalClipboardRev = read.revision;
+      const text = normalizeClipboardText(read.text);
+      if (validClipboardText(text) && text !== s.lastSyncedText) {
+        s.lastSyncedText = text;
+        s.remoteText = null;
+        s.sendInput?.({ kind: "clipboard-set", text });
+      }
+      return;
+    }
+    if (!window.ViewerScreen && force && !document.hidden && navigator.clipboard?.readText) {
+      const text = normalizeClipboardText(await navigator.clipboard.readText().catch(() => null));
+      if (current(s) && validClipboardText(text) && text !== s.lastSyncedText) {
+        s.lastSyncedText = text;
+        s.remoteText = null;
+        s.sendInput?.({ kind: "clipboard-set", text });
+      }
+    }
+  } finally {
+    s.syncingLocalClipboard = false;
+  }
+}
+function startControllerClipboardSync(s) {
+  clearInterval(s.clipboardPoll);
+  s.clipboardPoll = null;
+  if (token && !window.ViewerScreen) {
+    localClipboard("revision").then((check) => {
+      if (!current(s) || !check?.supported) return;
+      s.lastLocalClipboardRev = check.revision;
+      s.clipboardPoll = setInterval(() => {
+        if (current(s)) syncLocalClipboardToHost(s, false);
+      }, 400);
+    });
+  }
+  window.addEventListener("focus", () => {
+    if (current(s)) syncLocalClipboardToHost(s, true);
+  }, { signal: s.abort.signal });
+}
+async function pasteFromDesktopShortcut(s) {
+  if (!current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen) return;
+  if (s.canCopy && s.copyPending) {
+    s.sendInput({ kind: "paste-remote" });
+    return;
+  }
+  const seenCopy = s.storedCopyVersion || 0;
+  let text = null;
+  if (token && !window.ViewerScreen) {
+    const read = await localClipboard("read");
+    if (!current(s)) return;
+    if (read && read.revision !== null) {
+      s.lastLocalClipboardRev = read.revision;
+      text = normalizeClipboardText(read.text);
+    }
+  }
+  if (text === null && navigator.clipboard?.readText) {
+    text = normalizeClipboardText(await navigator.clipboard.readText().catch(() => null));
+    if (!current(s)) return;
+  }
+  if (validClipboardText(text) && text !== s.remoteText) {
+    s.lastSyncedText = text;
+    pasteText(s, text, true, seenCopy);
+  } else {
+    s.sendInput({ kind: "paste-remote" });
+  }
 }
 $("copy-button").onclick = e => { if (e.isTrusted) copySelection(viewerSession); };
 $("save-copy").onclick = e => {
@@ -2327,8 +2742,16 @@ async function readClipboard(fromShortcut = false) {
     window.ViewerScreen.pasteFromClipboard(request);
     return;
   }
+  if (token && !window.ViewerScreen) {
+    const read = await localClipboard("read");
+    if (read && read.revision !== null) {
+      s.lastLocalClipboardRev = read.revision;
+      clipboardText(request, normalizeClipboardText(read.text) ?? "");
+      return;
+    }
+  }
   try {
-    clipboardText(request, await navigator.clipboard.readText());
+    clipboardText(request, normalizeClipboardText(await navigator.clipboard.readText()));
   } catch {
     clipboardText(request, null);
   }
@@ -2350,12 +2773,12 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
     if (!e.repeat) copySelection(viewerSession);
-  } else if (e.code === "KeyV" && viewerSession?.canPaste && (window.ViewerScreen || viewerSession.canCopy)) {
+  } else if (e.code === "KeyV" && viewerSession?.canPaste) {
     e.preventDefault();
     e.stopImmediatePropagation();
     if (!e.repeat) {
       if (window.ViewerScreen) readClipboard(true);
-      else viewerSession.sendInput({kind: "paste-remote"});
+      else pasteFromDesktopShortcut(viewerSession);
     }
   }
 }, true);

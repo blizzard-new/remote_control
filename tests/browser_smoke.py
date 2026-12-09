@@ -481,13 +481,136 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 await viewer.get_by_role("button",name="允許操作").click()
                 await expect(host.locator("#stage")).to_be_visible()
                 await expect(host.locator("#view-mode")).to_be_hidden()
-                await host.wait_for_function("document.querySelector('#picture').getContext('2d').getImageData(160,90,1,1).data[1] > 155")
+                await host.wait_for_function("() => document.querySelector('#picture').getContext('2d').getImageData(160,90,1,1).data[1] > 155")
                 await host.keyboard.press("b")
                 key = await asyncio.wait_for(other.events.get(), 5)
                 self.assertEqual((key["kind"],key["code"]), ("key","KeyB"))
 
             finally:
                 await browser.close()
+
+    async def test_bidirectional_clipboard_p2p_control_and_scroll_speed(self):
+        from relay.__main__ import create_app as relay_app
+        from server.pairings import update
+        from io import BytesIO
+        from PIL import Image
+
+        class ColorScreen:
+            def __init__(self):
+                with BytesIO() as out:
+                    Image.new("RGB", (640, 360), (24, 196, 92)).save(out, format="JPEG")
+                    self.jpeg = out.getvalue()
+
+            async def frame(self, *, edge, sharp):
+                return self.jpeg
+
+            async def stop(self):
+                pass
+
+        host_desktop, ctrl_desktop = RecordingDesktop(), RecordingDesktop()
+        host_clip = {"rev": 1, "text": "初始未同步"}
+        ctrl_clip = {"rev": 1, "text": ""}
+        for desk, state in ((host_desktop, host_clip), (ctrl_desktop, ctrl_clip)):
+            desk.capabilities = {**desk.capabilities, "copy": True, "paste": True, "keyboard": False}
+            desk.clipboard_revision = (lambda s: lambda: s["rev"])(state)
+            desk.clipboard_text = (lambda s: lambda: s["text"])(state)
+
+            def make_copy(s):
+                def _copy(value):
+                    s["rev"] += 1
+                    s["text"] = value
+                return _copy
+
+            desk.copy_text = make_copy(state)
+            orig_apply = desk.apply
+
+            def make_apply(s, orig):
+                def _apply(event):
+                    orig(event)
+                    if event["kind"] in ("clipboard-set", "paste"):
+                        s["rev"] += 1
+                        s["text"] = event["text"]
+                return _apply
+
+            desk.apply = make_apply(state, orig_apply)
+
+        with TemporaryDirectory() as tmp:
+            host_db, ctrl_db = Path(tmp) / "host.db", Path(tmp) / "ctrl.db"
+            async with TestServer(relay_app()) as relay, \
+                    TestServer(create_app("host-sec", host_desktop, device_store=host_db, primary_capture=ColorScreen())) as host_srv, \
+                    TestServer(create_app("ctrl-sec", ctrl_desktop, device_store=ctrl_db, primary_capture=ColorScreen())) as ctrl_srv, \
+                    async_playwright() as pw:
+                address = str(relay.make_url("/")).rstrip("/")
+                a, b = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+                update(host_db, "save", dict(listen=a, dial=b, name="Controller", platform="Windows", address=address, grant="control"))
+                update(ctrl_db, "save", dict(listen=b, dial=a, name="HostPC", platform="Windows", address=address, grant=""))
+                browser = await pw.chromium.launch(
+                    executable_path=os.environ.get("CHROMIUM_EXECUTABLE") or None,
+                    args=["--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                          "--allow-loopback-in-peer-connection"],
+                )
+                try:
+                    host = await browser.new_page()
+                    ctrl = await browser.new_page(viewport={"width": 640, "height": 480})
+                    for p in (host, ctrl):
+                        await p.add_init_script(f"localStorage.setItem('rc-relay', {json.dumps(address)});")
+                    await host.goto(str(host_srv.make_url("/online.html")) + "#host=host-sec")
+                    await expect(host.locator("#invitation")).to_be_visible()
+                    await ctrl.goto(str(ctrl_srv.make_url("/online.html")) + "#host=ctrl-sec")
+                    await ctrl.locator("#remembered button").first.click()
+                    await ctrl.locator("#action-connect").click()
+                    await expect(ctrl.locator("#stage")).to_be_visible(timeout=15000)
+                    await expect(ctrl.locator("#first-picture")).to_be_hidden(timeout=15000)
+                    # Direct WebRTC P2P video + P2P control DataChannel connect over loopback.
+                    await expect(ctrl.locator("#stats")).to_contain_text("直連 WebRTC", timeout=15000)
+                    await expect(ctrl.locator("#stats")).to_contain_text("P2P 控制", timeout=15000)
+                    await expect(ctrl.locator("#direct-video")).to_be_visible()
+
+                    # 1. Controller -> Host automatic clipboard sync (copy locally on controller).
+                    ctrl_clip["rev"] += 1
+                    ctrl_clip["text"] = "控制端自動同步文字"
+                    async with asyncio.timeout(5):
+                        while host_clip["text"] != "控制端自動同步文字":
+                            await asyncio.sleep(0.05)
+
+                    # 2. Desktop Ctrl+V pastes controller's fresh local clipboard text (not stale paste-remote).
+                    ctrl_clip["rev"] += 1
+                    ctrl_clip["text"] = "控制端 Ctrl+V 貼上測試"
+                    await ctrl.locator("#picture").focus()
+                    await ctrl.keyboard.press("Control+v")
+                    async with asyncio.timeout(5):
+                        while True:
+                            ev = await host_desktop.events.get()
+                            if ev["kind"] == "paste":
+                                self.assertEqual(ev["text"], "控制端 Ctrl+V 貼上測試")
+                                break
+
+                    # 3. Host -> Controller automatic clipboard sync (independent host copy, no Ctrl+C!).
+                    host_clip["rev"] += 1
+                    host_clip["text"] = "被控端獨立複製文字"
+                    async with asyncio.timeout(5):
+                        while ctrl_clip["text"] != "被控端獨立複製文字":
+                            await asyncio.sleep(0.05)
+                    # Verify no echo back to host.
+                    rev_after = host_clip["rev"]
+                    await asyncio.sleep(0.6)
+                    self.assertEqual(host_clip["rev"], rev_after)
+
+                    # 4. Scroll speed setting multiplies wheel delta cleanly.
+                    await ctrl.locator("#scroll-speed").evaluate("el => { el.value = '2'; el.dispatchEvent(new Event('change')); }")
+                    while not host_desktop.wheel.empty():
+                        host_desktop.wheel.get_nowait()
+                    await ctrl.locator("#picture").evaluate("""c => {
+                        const r = c.getBoundingClientRect();
+                        c.dispatchEvent(new WheelEvent('wheel', {
+                            cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+                            deltaX: 0, deltaY: 30
+                        }));
+                    }""")
+                    wheel = await asyncio.wait_for(host_desktop.wheel.get(), timeout=5)
+                    self.assertAlmostEqual(wheel["dy"], 60.0, delta=0.1)
+                finally:
+                    await browser.close()
 
 
 class PhoneDirectorySmoke(unittest.IsolatedAsyncioTestCase):

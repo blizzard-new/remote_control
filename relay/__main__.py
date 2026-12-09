@@ -92,7 +92,7 @@ def create_app():
                     epoch, count, volume = moment, 0, 0
                 count += 1
                 volume += len(msg.data) if isinstance(msg.data, (bytes, str)) else 0
-                if count > (550 if peer is None else 350) or volume > (5_000_000 if peer is None else 250_000):
+                if count > (900 if peer is None else 450) or volume > (8_000_000 if peer is None else 350_000):
                     break
                 if msg.type == WSMsgType.BINARY and len(msg.data) >= 21:
                     dest = struct.unpack_from(">I", msg.data)[0]

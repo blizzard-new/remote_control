@@ -198,3 +198,47 @@ test('online pointer bursts keep the newest position, wheel distance and ordered
   pacer.push(move(0.2));
   assert.deepEqual(sent.at(-1), move(0.2));
 });
+
+test('wheel coalescing tolerates slight pointer drift and scrollScale multiplies wheel distance', () => {
+  let now = 0, callback = null;
+  const sent = [];
+  const pacer = paceInput(e => sent.push(e), { now: () => now }, {
+    setTimeout(fn) { callback = fn; return 1; },
+    clearTimeout() { callback = null; },
+  });
+  pacer.push({ kind: 'wheel', x: 0.5, y: 0.5, dx: 0, dy: 20, precise: true });
+  now = 2;
+  pacer.push({ kind: 'wheel', x: 0.503, y: 0.498, dx: 0, dy: 25, precise: true });
+  now = 4;
+  pacer.push({ kind: 'wheel', x: 0.506, y: 0.497, dx: 0, dy: 30, precise: true });
+  callback();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].dy, 55);
+
+  const doc = new EventTarget();
+  doc.defaultView = new EventTarget();
+  doc.defaultView.getComputedStyle = () => ({ lineHeight: '16px' });
+  const video = Object.assign(new EventTarget(), {
+    ownerDocument: doc, style: { touchAction: '' }, tabIndex: -1, videoWidth: 1920, videoHeight: 1080,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 225 }),
+    getAttribute: () => null, removeAttribute() {}, setPointerCapture() {}, focus() {},
+    blur() {}
+  });
+  const scaled = [];
+  const stop = attachInput(video, m => scaled.push(m), { scrollScale: () => 2.5 });
+  video.dispatchEvent(Object.assign(new Event('wheel', { cancelable: true }), {
+    clientX: 200, clientY: 112.5, deltaMode: 0, deltaX: 0, deltaY: 20
+  }));
+  assert.equal(scaled.length, 1);
+  assert.equal(scaled[0].dy, 50);
+  assert.equal(scaled[0].precise, true);
+  // Duplicate mouse move coordinates are deduplicated while multi-button chords work.
+  video.dispatchEvent(Object.assign(new Event('pointermove', { cancelable: true }), {
+    pointerType: 'mouse', pointerId: 1, clientX: 200, clientY: 112.5, buttons: 0
+  }));
+  video.dispatchEvent(Object.assign(new Event('pointermove', { cancelable: true }), {
+    pointerType: 'mouse', pointerId: 1, clientX: 200, clientY: 112.5, buttons: 0
+  }));
+  assert.equal(scaled.filter(e => e.kind === 'move').length, 1);
+  stop();
+});

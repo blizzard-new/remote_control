@@ -33,7 +33,7 @@
         </nav>
         <div class="rail-bottom">
           <i data-i="shield-check"></i
-          ><span>Uniway Remote<small>版本 0.5.18</small></span>
+          ><span>Uniway Remote<small>版本 0.5.19</small></span>
         </div>
       </aside>
       <header class="top">
@@ -200,7 +200,7 @@ uniway-remote-headless enable</pre>
     </section>
     <section id="stage" hidden>
       <div id="screen-viewport">
-        <div id="picture-surface"><canvas id="picture" tabindex="0" aria-label="遠端螢幕"></canvas></div>
+        <div id="picture-surface"><video id="direct-video" autoplay playsinline muted disableRemotePlayback hidden></video><canvas id="picture" tabindex="0" aria-label="遠端螢幕"></canvas></div>
       </div>
       <button id="pan-view" aria-label="移動檢視範圍，亦可使用方向鍵" hidden>
         <span></span>
@@ -276,14 +276,22 @@ uniway-remote-headless enable</pre>
               </select>
               <label for="detail-quality">編碼畫質</label
               ><select id="detail-quality">
-                <option value="sharp" selected>清晰（文字優先）</option>
-                <option value="balanced">標準（省流量）</option>
+                <option value="balanced" selected>順暢（低延遲，推薦）</option>
+                <option value="sharp">清晰（靜止文字銳利）</option>
               </select>
               <label for="fps">目標幀率</label
               ><select id="fps">
                 <option value="30">30 fps</option>
-                <option value="60">60 fps</option>
+                <option value="60" selected>60 fps</option>
                 <option value="120">120 fps</option>
+              </select>
+              <label for="scroll-speed">捲動速度</label
+              ><select id="scroll-speed">
+                <option value="auto" selected>自動（依畫面比例）</option>
+                <option value="1">1x 標準</option>
+                <option value="1.5">1.5x 順暢</option>
+                <option value="2">2x 快速</option>
+                <option value="3">3x 極速</option>
               </select>
               <p id="quality-compat" hidden>
                 舊版分享端僅支援部分畫質設定。請參考下方實收尺寸。

@@ -4,6 +4,7 @@ import ctypes as ct
 import math
 import sys
 from pathlib import Path
+from time import monotonic
 
 from ctypes import wintypes as wt
 from .monitors import Monitor
@@ -100,6 +101,9 @@ class WindowsBackend:
         self._keys = set()
         self._buttons = set()
         self._wheel_units = [0.0, 0.0]
+        self._focus_dll = None
+        self._virtual_rect = None
+        self._virtual_rect_at = 0.0
         self.privacy_supported = sys.getwindowsversion().build >= 19041 and not primary_only
         self._curtain = PrivacyCurtain()
 
@@ -109,7 +113,7 @@ class WindowsBackend:
     def clipboard_text(self):
         import pyperclip
         try:
-            return pyperclip.paste()
+            return pyperclip.paste().replace("\r\n", "\n").replace("\r", "\n")
         except pyperclip.PyperclipException as exc:
             raise RuntimeError("Windows 剪貼簿目前無法讀取。") from exc
 
@@ -121,9 +125,16 @@ class WindowsBackend:
             raise RuntimeError("Windows 剪貼簿目前無法寫入。") from exc
 
     def editable_focus(self):
-        path = Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1] / "build/focus/Release")) / "EditableFocus.dll"
-        if not path.is_file(): return False
-        return bool(ct.WinDLL(str(path)).IsEditableFocus())
+        dll = getattr(self, "_focus_dll", None)
+        if dll is False:
+            return False
+        if dll is None:
+            path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1] / "build/focus/Release")) / "EditableFocus.dll"
+            if not path.is_file():
+                self._focus_dll = False
+                return False
+            dll = self._focus_dll = ct.WinDLL(str(path))
+        return bool(dll.IsEditableFocus())
 
     def geometry(self):
         if not self.primary_only and self.user.GetSystemMetrics(80) != 1:  # SM_CMONITORS
@@ -133,6 +144,38 @@ class WindowsBackend:
     def _send(self, value):
         if self.user.SendInput(1, ct.byref(value), ct.sizeof(Input)) != 1:
             raise OSError("Windows 未允許此輸入。請確認目前使用一般桌面與相同權限的應用程式。")
+
+    def _send_batch(self, items):
+        if not items:
+            return
+        if len(items) == 1 or getattr(self._send, "__func__", None) is not WindowsBackend._send:
+            for item in items:
+                self._send(item)
+            return
+        array = (Input * len(items))(*items)
+        if self.user.SendInput(len(items), array, ct.sizeof(Input)) != len(items):
+            raise OSError("Windows 未允許此輸入。請確認目前使用一般桌面與相同權限的應用程式。")
+
+    def _move_input(self, event, monitor):
+        if monitor is None:
+            return Input(0, InputData(mouse=MouseInput(round(event["x"] * 65535), round(event["y"] * 65535), 0, 0x8001, 0, 0)))
+        x, y = monitor.position(event["x"], event["y"])
+        now = monotonic()
+        rect = getattr(self, "_virtual_rect", None)
+        if rect is None or now - getattr(self, "_virtual_rect_at", 0.0) > 1.0:
+            rect = tuple(self.user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+            self._virtual_rect = rect
+            self._virtual_rect_at = now
+        left, top, width, height = rect
+        if width <= 0 or height <= 0:
+            self._virtual_rect = None
+            raise RuntimeError("無法讀取 Windows 桌面座標")
+        # SendInput maps each normalized axis into the entire virtual desktop.
+        return Input(0, InputData(mouse=MouseInput(
+            min(65535, ((x - left) * 65536 + width - 1) // width),
+            min(65535, ((y - top) * 65536 + height - 1) // height),
+            0, 0xC001, 0, 0,
+        )))
 
     def _mouse(self, flags, data=0, x=0, y=0):
         self._send(Input(0, InputData(mouse=MouseInput(x, y, data, flags, 0, 0))))
@@ -171,25 +214,33 @@ class WindowsBackend:
 
     def apply(self, event, monitor=None):
         kind = event["kind"]
-        if kind in ("move", "button", "wheel") and "x" in event:
-            if monitor is None:
-                self._mouse(0x8001, x=round(event["x"] * 65535), y=round(event["y"] * 65535))
+        if kind == "button" and "x" in event:
+            button, down = event["button"], event["down"]
+            down_flag, up_flag = ((0x02, 0x04), (0x20, 0x40), (0x08, 0x10))[button]
+            batch = [self._move_input(event, monitor)]
+            if down and button not in self._buttons:
+                batch.append(Input(0, InputData(mouse=MouseInput(0, 0, 0, down_flag, 0, 0))))
+                self._send_batch(batch)
+                self._buttons.add(button)
+            elif not down and button in self._buttons:
+                batch.append(Input(0, InputData(mouse=MouseInput(0, 0, 0, up_flag, 0, 0))))
+                self._send_batch(batch)
+                self._buttons.discard(button)
             else:
-                x, y = monitor.position(event["x"], event["y"])
-                left, top, width, height = (self.user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
-                if width <= 0 or height <= 0:
-                    raise RuntimeError("無法讀取 Windows 桌面座標")
-                # SendInput maps each normalized axis into the entire virtual desktop.
-                self._mouse(0xC001, x=min(65535, ((x-left) * 65536 + width-1) // width),
-                            y=min(65535, ((y-top) * 65536 + height-1) // height))
+                self._send_batch(batch)
+            return
+        if kind in ("move", "button", "wheel") and "x" in event:
+            self._send(self._move_input(event, monitor))
         if kind == "button":
             self._button(event["button"], event["down"])
         elif kind == "text":
             raw = event["text"].encode("utf-16-le")
-            for pos in range(0,len(raw),2):
-                unit = int.from_bytes(raw[pos:pos+2],"little")
-                for flags in (4,6):
-                    self._send(Input(1, InputData(keyboard=KeyboardInput(0,unit,flags,0,0))))
+            batch = []
+            for pos in range(0, len(raw), 2):
+                unit = int.from_bytes(raw[pos:pos + 2], "little")
+                batch.append(Input(1, InputData(keyboard=KeyboardInput(0, unit, 4, 0, 0))))
+                batch.append(Input(1, InputData(keyboard=KeyboardInput(0, unit, 6, 0, 0))))
+            self._send_batch(batch)
         elif kind == "key":
             self._key(event["code"], event["down"])
         elif kind == "wheel":
@@ -197,6 +248,7 @@ class WindowsBackend:
             self._scroll(1, event["dy"], event.get("precise") is True)
 
     def release_all(self):
+        self._virtual_rect = None
         failures = []
         for code in tuple(self._keys):
             try:

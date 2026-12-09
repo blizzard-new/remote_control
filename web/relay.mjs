@@ -180,7 +180,7 @@ export class Relay {
           this.host,
         );
         if (this.closed) return;
-        this.peers.set(m.id, { cipher, queue: Promise.resolve(), pending: 0 });
+        this.peers.set(m.id, { cipher, high: [], low: [], pumping: false, pending: 0 });
         if (this.host)
           this.ws.send(
             JSON.stringify({ t: "hello", id: m.id, nonce: hostNonce }),
@@ -200,32 +200,68 @@ export class Relay {
       this.drop(id);
     }
   }
+  _pump(id, peer) {
+    if (peer.pumping) return;
+    peer.pumping = true;
+    const drain = async () => {
+      try {
+        while (peer.high.length || peer.low.length) {
+          const item = peer.high.length ? peer.high.shift() : peer.low.shift();
+          try {
+            if (this.peers.get(id) !== peer || this.closed || this.ws.readyState !== 1) {
+              item.resolve();
+              continue;
+            }
+            const data = new Uint8Array(1 + item.payload.length);
+            data[0] = item.type;
+            data.set(item.payload, 1);
+            const encrypted = await peer.cipher.seal(data);
+            if (this.peers.get(id) !== peer || this.closed || this.ws.readyState !== 1) {
+              item.resolve();
+              continue;
+            }
+            const packet = new Uint8Array(4 + encrypted.length);
+            new DataView(packet.buffer).setUint32(0, id);
+            packet.set(encrypted, 4);
+            this.ws.send(packet);
+            item.resolve();
+          } catch {
+            this.drop(id);
+            item.resolve();
+            return;
+          } finally {
+            peer.pending--;
+          }
+        }
+      } finally {
+        peer.pumping = false;
+        if ((peer.high.length || peer.low.length) && this.peers.get(id) === peer && !this.closed)
+          this._pump(id, peer);
+      }
+    };
+    drain();
+  }
   send(id, type, payload) {
     const peer = this.peers.get(id);
     if (!peer || this.closed || this.ws.readyState !== 1) return;
     if (type === 2 && (peer.pending > 1 || this.ws.bufferedAmount > 420000))
       return;
+    if (type === 3 && payload[0] === 0 && (peer.low?.length > 2 || this.ws.bufferedAmount > 420000))
+      return;
     if (peer.pending > 350) {
       this.drop(id);
       return;
     }
-    peer.pending++;
-    peer.queue = peer.queue
-      .then(async () => {
-        if (this.peers.get(id) !== peer || this.closed) return;
-        const data = new Uint8Array(1 + payload.length);
-        data[0] = type;
-        data.set(payload, 1);
-        const encrypted = await peer.cipher.seal(data);
-        if (this.peers.get(id) !== peer || this.closed) return;
-        const packet = new Uint8Array(4 + encrypted.length);
-        new DataView(packet.buffer).setUint32(0, id);
-        packet.set(encrypted, 4);
-        this.ws.send(packet);
-      })
-      .catch(() => this.drop(id))
-      .finally(() => peer.pending--);
-    return peer.queue;
+    peer.high ??= [];
+    peer.low ??= [];
+    peer.pending = (peer.pending || 0) + 1;
+    const deferred = typeof Promise.withResolvers === "function"
+      ? Promise.withResolvers()
+      : (() => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; })();
+    // Prioritize control/input/ACK/clipboard packets (type 1) ahead of queued video chunks.
+    (type === 1 ? peer.high : peer.low).push({ type, payload, resolve: deferred.resolve });
+    this._pump(id, peer);
+    return deferred.promise;
   }
   imageReceived(id, serial) {
     const peer = this.peers.get(id);
@@ -266,8 +302,10 @@ export class Relay {
     if (fragmented || patch || windowed) {
       serial = peer.imageSerial = ((peer.imageSerial || 0) + 1) >>> 0 || 1;
       peer.receipts ??= new Map();
-      let resolve;
-      const promise = new Promise((done) => { resolve = done; });
+      const deferred = typeof Promise.withResolvers === "function"
+        ? Promise.withResolvers()
+        : (() => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; })();
+      const { promise, resolve } = deferred;
       receipt = { promise, finish(value) {
         clearTimeout(timer);
         if (!peer.receipts.delete(serial)) return;

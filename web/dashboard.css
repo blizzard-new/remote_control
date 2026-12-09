@@ -452,8 +452,10 @@ summary {
   overflow: hidden;
 }
 #picture-surface {
+  position: relative;
   width: 100%;
   height: 100%;
+  contain: layout style paint;
 }
 #screen-viewport.native #picture-surface {
   width: max(100%, var(--frame-width));
@@ -461,9 +463,20 @@ summary {
   display: grid;
   place-items: center;
 }
-#screen-viewport.native #picture {
+#screen-viewport.native #picture,
+#screen-viewport.native #direct-video {
   width: var(--frame-width);
   height: var(--frame-height);
+}
+#direct-video {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
 }
 #pan-view {
   position: absolute;
@@ -550,6 +563,7 @@ summary {
   max-height: calc(100% - var(--tool-y) - 50px);
   overflow: auto;
   overscroll-behavior: contain;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   gap: 3px;

@@ -298,3 +298,99 @@ class SignalingTest(unittest.IsolatedAsyncioTestCase):
         for bad in ('5', '[{}]', '[{"urls": []}]', '[{"urls": "https://example.test"}]'):
             with self.assertRaises(ValueError):
                 ice_configuration(bad)
+
+    async def test_local_clipboard_api_requires_host_token_and_reads_writes(self):
+        state = {"rev": 5, "text": "初始內容"}
+        self.desktop.clipboard_revision = lambda: state["rev"]
+        self.desktop.clipboard_text = lambda: state["text"]
+
+        def copy_text(value):
+            state["rev"] += 1
+            state["text"] = value
+
+        self.desktop.copy_text = copy_text
+        origin = str(self.client.make_url("/").origin())
+        for caller, tok in [(origin, "wrong"), ("https://evil.invalid", "admin")]:
+            resp = await self.client.post("/api/clipboard", json={"action": "revision"},
+                                          headers={"Origin": caller, "X-Host-Token": tok})
+            self.assertEqual(resp.status, 403)
+        headers = {"Origin": origin, "X-Host-Token": "admin"}
+        resp = await self.client.post("/api/clipboard", json={"action": "revision"}, headers=headers)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(await resp.json(), {"revision": 5, "supported": True})
+        resp = await self.client.post("/api/clipboard", json={"action": "read"}, headers=headers)
+        self.assertEqual(await resp.json(), {"revision": 5, "text": "初始內容"})
+        resp = await self.client.post("/api/clipboard", json={"action": "write", "text": "同步文字"}, headers=headers)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(await resp.json(), {"ok": True, "revision": 6})
+        self.assertEqual(state["text"], "同步文字")
+
+    async def test_continuous_host_clipboard_sync_and_echo_suppression(self):
+        clip = {"rev": 10, "text": "連線前的私密剪貼簿"}
+        reads = []
+        self.desktop.clipboard_revision = lambda: clip["rev"]
+
+        def read_text():
+            reads.append(clip["rev"])
+            return clip["text"]
+
+        def apply(event):
+            self.desktop.events.append(event)
+            if event["kind"] in ("clipboard-set", "paste"):
+                clip["rev"] += 1
+                clip["text"] = event["text"]
+
+        self.desktop.clipboard_text = read_text
+        self.desktop.apply = apply
+        host, code = await self.host()
+        controller, control_id = await self.join(host, code)
+        await self.approve(host, controller, control_id, True)
+        # Pre-existing clipboard must not be read or exported on connection.
+        await asyncio.sleep(0.35)
+        self.assertEqual(reads, [])
+        # Incoming controller clipboard-set must NOT echo back as clipboard-sync.
+        await host.send_json({"type": "input", "id": control_id, "event": {"kind": "clipboard-set", "text": "從控制端複製"}})
+        await asyncio.sleep(0.35)
+        self.assertEqual(clip["text"], "從控制端複製")
+        self.assertEqual(reads, [])
+        # A fresh copy on the host (e.g. clicking a webpage Copy button) pushes clipboard-sync automatically.
+        clip["rev"] += 1
+        clip["text"] = "被控端網頁按鈕複製"
+        synced = await self.expect(host, "clipboard-sync")
+        self.assertEqual((synced["id"], synced["text"]), (control_id, "被控端網頁按鈕複製"))
+
+    async def test_input_event_wakes_frame_capture_immediately(self):
+        picture = bytes.fromhex("ffd8ffd9")
+
+        class FastCapture:
+            supports_fast_frame = True
+
+            def __init__(self):
+                self.calls = []
+
+            async def frame(self, *, edge, sharp, motion=False, skip_duplicate=False):
+                self.calls.append((edge, sharp, motion, skip_duplicate))
+                return picture
+
+            async def stop(self):
+                pass
+
+        capture = FastCapture()
+        self.client = TestClient(TestServer(create_app(
+            "admin", self.desktop, self.ice, Path(self.assets.name), primary_capture=capture)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        host, code = await self.host()
+        controller, control_id = await self.join(host, code)
+        await self.approve(host, controller, control_id, True)
+        # First frame establishes last_capture.
+        await host.send_json({"type": "primary-frame", "frame": 1, "fps": 30, "motion": True})
+        self.assertEqual(await host.receive_bytes(timeout=5), (1).to_bytes(4, "big") + picture)
+        self.assertEqual(capture.calls[-1], (1920, False, True, False))
+        # Request a second frame at 30fps (33ms interval) then wake immediately with a click.
+        start = asyncio.get_running_loop().time()
+        await host.send_json({"type": "primary-frame", "frame": 2, "fps": 30, "motion": True})
+        await host.send_json({"type": "input", "id": control_id, "event": {"kind": "button", "button": 0, "down": True, "x": 0.5, "y": 0.5}})
+        self.assertEqual(await host.receive_bytes(timeout=5), (2).to_bytes(4, "big") + picture)
+        elapsed = asyncio.get_running_loop().time() - start
+        self.assertLess(elapsed, 0.025)

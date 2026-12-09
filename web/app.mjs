@@ -307,7 +307,7 @@ function wireChannel(entry, channel) {
   channel.onopen = () => {
     if (entries.get(entry.id) !== entry) return;
     if (isHost) {
-      transmit({ kind: "privacyState", copy: capabilities.copy === true, supported: Boolean(entry.allowPrivacy), enabled: privacy });
+      transmit({ kind: "privacyState", copy: capabilities.copy === true, paste: capabilities.paste === true, supported: Boolean(entry.allowPrivacy), enabled: privacy });
       renderHost();
     } else {
       const pacer = paceInput(event => {
@@ -345,7 +345,7 @@ function wireChannel(entry, channel) {
       if (!canControl()) { disconnectEntry(entry.id); return; }
       if (event.kind === "requestPrivacy") {
         if (entry.allowPrivacy && !privacy) { privacyRequested = true; renderHost(); }
-      } else if (["move", "button", "wheel", "key", "release", "copy", "paste-remote"].includes(event.kind)) {
+      } else if (["move", "button", "wheel", "key", "release", "copy", "paste", "paste-remote", "clipboard-set"].includes(event.kind)) {
         // Isolate a flooding data channel before it can close the host's
         // signaling socket and interrupt the other viewers.
         const now = performance.now();
@@ -356,16 +356,21 @@ function wireChannel(entry, channel) {
         if (++entry.inputCount > 350) { disconnectEntry(entry.id); return; }
         send({ type: "input", id: entry.id, event });
       }
-    } else if (event.kind === "remote-copy" && entry.canCopy && event.context === entry.copyContext && !document.hidden) {
+    } else if ((event.kind === "remote-copy" || event.kind === "clipboard-sync") && entry.canCopy && !document.hidden) {
+      if (event.kind === "remote-copy" && event.context !== entry.copyContext) return;
       if (typeof event.text !== "string" || !event.text || Array.from(event.text).length > 8192) {
         if (event.serial) notice("未取得新複製的純文字。");
         return;
       }
+      if (event.kind === "clipboard-sync" && event.text === entry.lastSyncedText) return;
+      entry.remoteText = event.text;
+      entry.lastSyncedText = event.text;
       const fallback = el("copied-text");
       fallback.hidden = true;
       fallback.value = "";
       Promise.resolve().then(() => navigator.clipboard.writeText(event.text)).catch(() => {
-        if (entries.get(entry.id) !== entry || entry.copyContext !== event.context) return;
+        if (entries.get(entry.id) !== entry) return;
+        if (event.kind === "remote-copy" && entry.copyContext !== event.context) return;
         fallback.hidden = false;
         fallback.value = event.text;
         fallback.select();
@@ -373,6 +378,7 @@ function wireChannel(entry, channel) {
       });
     } else if (event.kind === "privacyState") {
       if ("copy" in event) entry.canCopy = event.copy === true;
+      if ("paste" in event) entry.canPaste = event.paste === true;
       el("copy-selection").hidden = !entry.canCopy;
       el("request-privacy").hidden = !event.supported;
       el("request-privacy").disabled = event.enabled;
@@ -472,8 +478,12 @@ async function connectPeer(entry) {
   } else {
     entry.statsTimer = setInterval(() => showVideoStats(entry), 2000);
     pc.ondatachannel = ({ channel }) => wireChannel(entry, channel);
-    pc.ontrack = ({ track, streams }) => {
+    pc.ontrack = ({ track, streams, receiver }) => {
       if (entries.get(entry.id) !== entry) return;
+      try {
+        if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
+        if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
+      } catch { /* Browser may ignore latency hints. */ }
       if (streams[0]) {
         el("screen").srcObject = streams[0];
       } else {
@@ -573,6 +583,12 @@ async function receive(message) {
         entry.channel.send(JSON.stringify({...message, kind: "remote-copy"}));
       break;
     }
+    case "clipboard-sync": {
+      const entry = entries.get(message.id);
+      if (isHost && entry?.control && canControl() && entry.channel?.readyState === "open")
+        entry.channel.send(JSON.stringify({...message, kind: "clipboard-sync"}));
+      break;
+    }
     case "privacy":
       if (!isHost) return;
       privacyPending = privacyRequested = false;
@@ -609,14 +625,46 @@ el("join-form").addEventListener("submit", (event) => {
 el("copy-selection").onclick = () => activeController()?.copySelection?.();
 el("screen").addEventListener("keydown", e => {
   const entry = activeController();
-  if (!entry?.canCopy || !e.isTrusted || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey ||
+  if (!entry || (!entry.canCopy && !entry.canPaste) || !e.isTrusted || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey ||
       e.isComposing || !["KeyC", "KeyV"].includes(e.code)) return;
+  if (e.code === "KeyC" && !entry.canCopy) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   if (e.repeat) return;
-  if (e.code === "KeyC") entry.copySelection();
-  else if (entry.channel?.readyState === "open") entry.channel.send(JSON.stringify({kind: "paste-remote"}));
+  if (e.code === "KeyC") {
+    entry.copySelection();
+  } else if (entry.channel?.readyState === "open") {
+    if (entry.canPaste && navigator.clipboard?.readText) {
+      navigator.clipboard.readText().then((text) => {
+        if (entries.get(entry.id) !== entry || entry.channel?.readyState !== "open") return;
+        if (text && text.length <= 16384 && Array.from(text).length <= 8192 && text !== entry.remoteText) {
+          entry.lastSyncedText = text;
+          entry.channel.send(JSON.stringify({ kind: "paste", text }));
+        } else {
+          entry.channel.send(JSON.stringify({ kind: "paste-remote" }));
+        }
+      }).catch(() => {
+        if (entries.get(entry.id) === entry && entry.channel?.readyState === "open")
+          entry.channel.send(JSON.stringify({ kind: "paste-remote" }));
+      });
+    } else {
+      entry.channel.send(JSON.stringify({ kind: "paste-remote" }));
+    }
+  }
 }, true);
+window.addEventListener("focus", () => {
+  if (isHost) return;
+  const entry = activeController();
+  if (!entry?.canPaste || entry.channel?.readyState !== "open" || !navigator.clipboard?.readText) return;
+  navigator.clipboard.readText().then((text) => {
+    if (entries.get(entry.id) !== entry || entry.channel?.readyState !== "open") return;
+    if (text && text.length <= 16384 && Array.from(text).length <= 8192 && text !== entry.lastSyncedText) {
+      entry.lastSyncedText = text;
+      entry.remoteText = null;
+      entry.channel.send(JSON.stringify({ kind: "clipboard-set", text }));
+    }
+  }).catch(() => {});
+});
 el("start").addEventListener("click", startSharing);
 el("stop").addEventListener("click", () => reset("畫面分享已停止。"));
 el("cancel").addEventListener("click", () => reset());

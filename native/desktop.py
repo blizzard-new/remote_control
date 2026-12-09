@@ -13,13 +13,13 @@ def validate_event(event):
     if not isinstance(event, dict):
         raise ValueError("輸入事件格式錯誤")
     kind = event.get("kind")
-    if kind not in ("move", "button", "wheel", "key", "release", "text", "paste", "copy", "paste-remote"):
+    if kind not in ("move", "button", "wheel", "key", "release", "text", "paste", "copy", "paste-remote", "clipboard-set"):
         raise ValueError("不支援的輸入事件")
     if kind == "text":
         value = event.get("text")
         if not isinstance(value, str) or not 0 < len(value) <= 256 or any(ord(c)<32 or 0xd800<=ord(c)<=0xdfff for c in value):
             raise ValueError("文字輸入無效")
-    if kind == "paste":
+    if kind in ("paste", "clipboard-set"):
         value = event.get("text")
         if not isinstance(value, str) or not 0 < len(value) <= 8192 or any(
             ord(c) < 32 and c not in "\t\r\n" or 0xd800 <= ord(c) <= 0xdfff for c in value
@@ -115,12 +115,28 @@ class Desktop:
         validate_event({"kind": "paste", "text": value})
         return value
 
+    def copy_text(self, text):
+        validate_event({"kind": "clipboard-set", "text": text})
+        self._backend.copy_text(text)
+
+    def _control_ready(self):
+        if self._backend is None:
+            return False
+        try:
+            width, height = self._backend.geometry()
+            return width > 0 and height > 0
+        except (RuntimeError, OSError):
+            return False
+
     def apply(self, event, monitor=None):
         validate_event(event)
         if event["kind"] == "release":
             self.release()
             return
-        if not self.capabilities["control"]:
+        if event["kind"] == "clipboard-set":
+            self._backend.copy_text(event["text"])
+            return
+        if not self._control_ready():
             self.release()
             raise RuntimeError("遠端輸入需要支援的單螢幕桌面")
         if event["kind"] in ("copy", "paste", "paste-remote"):

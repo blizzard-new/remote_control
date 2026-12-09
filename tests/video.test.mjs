@@ -170,3 +170,31 @@ test("the frame window covers the base RTT at the selected fps and stays bounded
   relay.cancelImage(1);
   assert.equal(await last, undefined);
 });
+
+test("relay send prioritizes control/input packets ahead of queued video chunks", async () => {
+  const relay = new Relay("http://127.0.0.1", true, "", {});
+  const transmitted = [];
+  relay.ws = { readyState: 1, bufferedAmount: 0, send(packet) { transmitted.push(packet[4]); } };
+  let releaseFirst;
+  const firstGate = new Promise((r) => { releaseFirst = r; });
+  let seals = 0;
+  relay.peers.set(1, {
+    cipher: {
+      async seal(bytes) {
+        if (++seals === 1) await firstGate;
+        return bytes;
+      },
+    },
+    high: [],
+    low: [],
+    pumping: false,
+    pending: 0,
+  });
+  const p1 = relay.send(1, 4, Uint8Array.of(10));
+  const p2 = relay.send(1, 4, Uint8Array.of(20));
+  const p3 = relay.send(1, 1, Uint8Array.of(99));
+  releaseFirst();
+  await Promise.all([p1, p2, p3]);
+  // First chunk was already in flight; control packet (type 1) jumps ahead of queued chunk #2 (type 4).
+  assert.deepEqual(transmitted, [4, 1, 4]);
+});

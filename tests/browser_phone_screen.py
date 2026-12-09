@@ -2,6 +2,7 @@ import asyncio
 from base64 import b64decode
 import json
 import os
+import re
 import secrets
 import unittest
 from contextlib import AsyncExitStack
@@ -235,6 +236,9 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 }""")
                 await page.evaluate("""() => {
                     localStorage.setItem('rc-video-smooth', 'on');
+                    const detail = document.querySelector('#detail-quality');
+                    detail.value = 'sharp';
+                    detail.dispatchEvent(new Event('change'));
                     const drawImage = CanvasRenderingContext2D.prototype.drawImage;
                     window.painted = [];
                     CanvasRenderingContext2D.prototype.drawImage = function(...args) {
@@ -558,6 +562,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                   };
                 }""")
                 phone = await open_device(browser, mobile_site, address, "Phone", "Android", "phone")
+                await phone.locator("#detail-quality").evaluate("field => { field.value = 'sharp'; field.dispatchEvent(new Event('change')); }")
                 await phone.locator("#remembered button").first.click()
                 await phone.locator("#action-view").click()
                 await phone.wait_for_function("() => document.querySelector('#picture').width === 2560", timeout=30000)
@@ -590,7 +595,7 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 sharp_pixels = await sample_image()
                 self.assertGreater(len(encoded[2560, True]), 340000)
                 await phone.locator("#detail-quality").select_option("balanced")
-                await expect(phone.locator("#stats")).to_contain_text("中繼 JPEG")
+                await expect(phone.locator("#stats")).to_contain_text(re.compile(r"H\.264|中繼 JPEG"))
                 await desktop.wait_for_function("() => window.testCaptureRequest?.sharp === false")
                 async with asyncio.timeout(25):
                     while True:
@@ -613,6 +618,6 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
                 await phone.wait_for_function("() => document.querySelector('#picture').width === 1280", timeout=20000)
                 self.assertEqual(await phone.locator("#picture").evaluate("c=>c.height"), 720)
                 await expect(phone.locator("#stats")).to_contain_text("1280 × 720")
-                await expect(phone.locator("#stats")).to_contain_text("fps · 中繼 JPEG")
+                await expect(phone.locator("#stats")).to_contain_text(re.compile(r"fps · (H\.264|中繼 JPEG)"))
                 print(f"Desktop JPEG {len(encoded[2560, True]):,} bytes, decoded 2560x1440 to 1280x720. "
                       f"Colored-text mean error {text_error(sharp_pixels):.2f} clear vs {text_error(standard_pixels):.2f} standard.")
