@@ -388,7 +388,7 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     c.dispatchEvent(new WheelEvent('wheel',{cancelable:true,clientX:r.left+r.width/2,
                       clientY:r.top+r.height/2,deltaY:1.25,deltaX:-0.5}));}""")
                 event = await asyncio.wait_for(desktop.wheel.get(), timeout=5)
-                self.assertEqual((event["dx"],event["dy"]),(-0.5,1.25))
+                self.assertEqual((event["dx"],event["dy"]),(-0.625,1.5625))  # 1.25x auto
                 await host.locator("#stop").click()
                 await expect(viewer.locator("#stage")).to_be_hidden()
                 await asyncio.wait_for(desktop.released.wait(),timeout=5)
@@ -496,6 +496,11 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
         from PIL import Image
 
         class ColorScreen:
+            locked = False
+
+            def session_locked(self, *, refresh=False):
+                return self.locked
+
             def __init__(self):
                 with BytesIO() as out:
                     Image.new("RGB", (640, 360), (24, 196, 92)).save(out, format="JPEG")
@@ -507,9 +512,10 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
             async def stop(self):
                 pass
 
+        ice = ice_configuration(os.environ.get("REMOTE_ICE_SERVERS", "[]"))
         host_desktop, ctrl_desktop = RecordingDesktop(), RecordingDesktop()
         host_clip = {"rev": 1, "text": "初始未同步"}
-        ctrl_clip = {"rev": 1, "text": ""}
+        ctrl_clip = {"rev": 1, "text": "控制端原有文字"}
         for desk, state in ((host_desktop, host_clip), (ctrl_desktop, ctrl_clip)):
             desk.capabilities = {**desk.capabilities, "copy": True, "paste": True, "keyboard": False}
             desk.clipboard_revision = (lambda s: lambda: s["rev"])(state)
@@ -537,8 +543,8 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as tmp:
             host_db, ctrl_db = Path(tmp) / "host.db", Path(tmp) / "ctrl.db"
             async with TestServer(relay_app()) as relay, \
-                    TestServer(create_app("host-sec", host_desktop, device_store=host_db, primary_capture=ColorScreen())) as host_srv, \
-                    TestServer(create_app("ctrl-sec", ctrl_desktop, device_store=ctrl_db, primary_capture=ColorScreen())) as ctrl_srv, \
+                    TestServer(create_app("host-sec", host_desktop, ice, device_store=host_db, primary_capture=ColorScreen())) as host_srv, \
+                    TestServer(create_app("ctrl-sec", ctrl_desktop, ice, device_store=ctrl_db, primary_capture=ColorScreen())) as ctrl_srv, \
                     async_playwright() as pw:
                 address = str(relay.make_url("/")).rstrip("/")
                 a, b = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
@@ -566,6 +572,11 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     await expect(ctrl.locator("#stats")).to_contain_text("P2P 控制", timeout=15000)
                     await expect(ctrl.locator("#direct-video")).to_be_visible()
 
+                    # Merely regaining focus must not export pre-connection text.
+                    await ctrl.evaluate("window.dispatchEvent(new Event('focus'))")
+                    await asyncio.sleep(0.35)
+                    self.assertEqual(host_clip["rev"], 1)
+                    self.assertEqual(ctrl_clip["rev"], 1)
                     # 1. Controller -> Host automatic clipboard sync (copy locally on controller).
                     ctrl_clip["rev"] += 1
                     ctrl_clip["text"] = "控制端自動同步文字"
@@ -609,6 +620,31 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     }""")
                     wheel = await asyncio.wait_for(host_desktop.wheel.get(), timeout=5)
                     self.assertAlmostEqual(wheel["dy"], 60.0, delta=0.1)
+
+                    # Suspended media cannot leak the last frame or a clipboard update.
+                    ColorScreen.locked = True
+                    await expect(ctrl.locator("#first-picture")).to_contain_text("Windows 已鎖定")
+                    await expect(ctrl.locator("#direct-video")).to_be_hidden()
+                    self.assertEqual(await ctrl.locator("#picture").evaluate(
+                        "c => c.getContext('2d').getImageData(20,20,1,1).data[1]"), 0)
+                    host_clip.update(rev=host_clip["rev"] + 1, text="鎖定期間")
+                    await asyncio.sleep(0.6)
+                    await ctrl.evaluate("""() => {
+                        window.ViewerScreen = {setClipboardSync(id){window.testClipboardId = id},
+                            setActive(){}, keyboard(){}};
+                    }""")
+                    ColorScreen.locked = False
+                    await expect(ctrl.locator("#first-picture")).to_be_hidden(timeout=10000)
+                    await expect(ctrl.locator("#stats")).to_contain_text("P2P 控制", timeout=15000)
+                    self.assertEqual(ctrl_clip["text"], "被控端獨立複製文字")
+                    await ctrl.evaluate("""() => {
+                        window.remoteLocalClipboard(window.testClipboardId - 1, '前次連線');
+                        window.remoteLocalClipboard(window.testClipboardId, '解鎖後');
+                    }""")
+                    async with asyncio.timeout(5):
+                        while host_clip["text"] != "解鎖後":
+                            await asyncio.sleep(0.05)
+                    self.assertEqual(host_clip["rev"], rev_after + 2)
                 finally:
                     await browser.close()
 

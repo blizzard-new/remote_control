@@ -394,3 +394,61 @@ class SignalingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await host.receive_bytes(timeout=5), (2).to_bytes(4, "big") + picture)
         elapsed = asyncio.get_running_loop().time() - start
         self.assertLess(elapsed, 0.025)
+
+    async def test_locked_session_stops_media_and_input_without_revoking_approval(self):
+        class Capture:
+            locked = True
+            calls = 0
+            def session_locked(self, *, refresh=False):
+                return self.locked
+            async def frame(self, **kwargs):
+                self.calls += 1
+                return b'picture'
+            async def stop(self):
+                pass
+
+        capture = Capture()
+        clip = {"rev": 1}
+        self.desktop.clipboard_revision = lambda: clip["rev"]
+        self.desktop.clipboard_text = lambda: "新文字"
+        self.client = TestClient(TestServer(create_app(
+            "admin", self.desktop, self.ice, Path(self.assets.name), primary_capture=capture)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        host, code = await self.host()
+        controller, control_id = await self.join(host, code)
+        await self.approve(host, controller, control_id, True)
+        frame = {"type": "primary-frame", "frame": 2, "skipDuplicate": True}
+        event = {"type": "input", "id": control_id, "event": {"kind": "clipboard-set", "text": "hello"}}
+        await host.send_json(frame)
+        self.assertEqual((await self.expect(host, "capture-locked"))["frame"], 2)
+        await host.send_json(event)
+        clip["rev"] += 1
+        await host.send_json(frame)
+        await self.expect(host, "capture-locked")
+        self.assertEqual(self.desktop.events, [])
+        self.assertEqual(capture.calls, 0)
+        capture.locked = False
+        await host.send_json(frame)
+        self.assertEqual(await host.receive_bytes(timeout=2), b'\0\0\0\2picture')
+        await asyncio.sleep(0.25)
+        await host.send_json(event)
+        await host.send_json(frame)
+        await self.expect(host, "capture-unchanged")
+        self.assertEqual(self.desktop.events, [event["event"]])
+        clip["rev"] += 1
+        await self.expect(host, "clipboard-sync")
+
+    async def test_early_input_wakes_do_not_accumulate_future_deadlines(self):
+        from server.app import Room, Peer
+        from unittest.mock import AsyncMock, Mock
+        capture = Mock(supports_fast_frame=False, session_locked=None, frame=AsyncMock(return_value=b'x'))
+        room = Room("admin", self.desktop, [], capture)
+        room.host = AsyncMock()
+        room.peers["controller"] = Mock(spec=Peer, approved=True)
+        room.last_capture = 100.0
+        with patch("server.app.perf_counter", return_value=100.001):
+            for number in range(1, 21):
+                room.capture_wake.set()
+                await room.capture_frame(room.host, 60, 1920, False, None, number, False)
+        self.assertLessEqual(room.last_capture, 100.001)

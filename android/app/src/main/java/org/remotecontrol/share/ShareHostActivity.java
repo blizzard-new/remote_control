@@ -72,6 +72,9 @@ public final class ShareHostActivity extends Activity {
         details.setTextIsSelectable(true);
         details.setPadding(0, padding, 0, padding);
         page.addView(details);
+        TextView clipboardHint = new TextView(this);
+        clipboardHint.setText("允許操作後，雙方會同步新複製的純文字。從其他 App 複製後，回到這頁即可傳給控制端。");
+        page.addView(clipboardHint);
         highQuality = new CheckBox(this);
         highQuality.setText("高畫質 H.264（目標 30 fps，需支援 WebCodecs 的瀏覽器）");
         highQuality.setChecked(savedState == null || savedState.getBoolean("highQuality", true));
@@ -242,6 +245,15 @@ public final class ShareHostActivity extends Activity {
             main.postDelayed(this, 500);
         }
     };
+
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus && CaptureService.status.running) {
+            PhoneShare host = currentHost();
+            if (host != null && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                host.syncForegroundText(getSystemService(android.content.ClipboardManager.class));
+        }
+    }
 
     @Override protected void onResume() {
         super.onResume();

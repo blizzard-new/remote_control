@@ -47,6 +47,10 @@ class WindowsCurtainTests(unittest.TestCase):
             self.skipTest("another privacy curtain is already present")
         self.addCleanup(self.host.set_privacy, False)
 
+    def test_interactive_desktop_reports_unlocked_session(self):
+        from native.session import _windows_locked
+        self.assertIs(_windows_locked(), False)
+
     def test_affinity_full_desktop_and_restoration(self):
         self.host.set_privacy(True)
         self.assertTrue(self.host.privacy_enabled)

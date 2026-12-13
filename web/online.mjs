@@ -407,8 +407,7 @@ function closeSession(s, message) {
     $("paste-dialog").close();
     $("paste-button").hidden = $("copy-button").hidden = $("save-copy").hidden = true;
     resetRemoteCopy(s);
-    clearInterval(s.clipboardPoll);
-    s.clipboardPoll = null;
+    stopControllerClipboardSync(s);
     if (directVideo) {
       directVideo.hidden = true;
       directVideo.srcObject = null;
@@ -445,6 +444,7 @@ function closeSession(s, message) {
   }
   s.abort.abort();
   clearInterval(s.screenPoll);
+  clearTimeout(s.lockPoll);
   s.relay?.close();
   s.local?.close();
   s.stream?.getTracks().forEach((t) => t.stop());
@@ -480,6 +480,7 @@ function begin(host) {
     $("stop").hidden = false;
   } else {
     viewerSession = s;
+    s.iceServers = hostSession?.iceServers;
     $("joining").hidden = false;
     $("joining-title").textContent = "正在連接對方裝置";
     $("joining-note").textContent = "正在連接配對服務…";
@@ -618,6 +619,9 @@ function peerLeft(s, id) {
   if (s.host && ![...s.peers.values()].some((v) => v.approved)) {
     s.reading = false;
     s.hasFrame = false;
+    s.desktopLocked = false;
+    clearTimeout(s.lockPoll);
+    if (s.source) s.source.width = 2;
   }
   p.dc?.close();
   p.pc?.close();
@@ -846,7 +850,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
         !s.host &&
         p.control &&
         p.approved &&
-        m.t === "keyboard" &&
+        m.t === "keyboard" && !s.desktopLocked &&
         !s.switchingScreen && Number.isInteger(s.tap) && s.tap === m.serial
       ) {
         keyboard(m.editable === true);
@@ -855,6 +859,9 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
       if (!s.host && m.t === "session-ended") {
         s.resumeNetwork = false;
         return closeSession(s, "對方已結束這次連線。");
+      }
+      if (!s.host && !fromDirect && p.approved && m.t === "desktop-lock") {
+        return viewerLock(s, p, m.locked === true);
       }
       if (!s.host && m.t === "capture-error") {
         const linuxGuide = linuxCaptureGuide(m.reason);
@@ -923,7 +930,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
           return;
         }
         if (!p.approved) return;
-        if (m.t === "need-full-image" && p.jpegRows) {
+        if (m.t === "need-full-image" && (p.jpegRows || p.desktopAvc)) {
           p.jpegBase = null;
           p.lastImage = null;
           p.forceAvcKey = true;
@@ -972,7 +979,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
           await p.pc.setRemoteDescription(m.sdp);
           await flushIceCandidates(p);
           tuneSender(s, p);
-        } else if (!fromDirect && m.t === "ice" && p.pc && m.candidate) {
+        } else if (!fromDirect && m.t === "ice" && m.candidate) {
           await acceptIceCandidate(p, m.candidate);
         } else if (m.t === "direct") {
           p.direct = m.on === true;
@@ -1090,6 +1097,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
             if (current(s) && s.peers.get(id) === p && s.hasPicture && !s.switchingScreen)
               sendControl(s, p, { t: "input", event, screen: p.screen });
           });
+          s.phoneClipboard = m.phoneClipboard === true;
           s.canCopy = m.copy === true;
           s.copyContext = ++clipboardSerial;
           $("copy-button").hidden = !s.canCopy;
@@ -1101,6 +1109,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
           $("keyboard-button").hidden = !m.keyboard;
           s.canPaste = m.paste === true;
           $("paste-button").hidden = !s.canPaste;
+          $("paste-button").textContent = s.phoneClipboard ? "傳至手機" : "貼上";
           s.detach = attachInput(
             canvas,
             (event) => {
@@ -1113,14 +1122,15 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
               scrollScale: (bounds) => scrollSpeedFactor(bounds),
             },
           );
-          if (s.canPaste) startControllerClipboardSync(s, p);
+          if (s.canPaste && s.hasPicture) startControllerClipboardSync(s);
         }
       } else if (p.approved && p.control && s.canCopy && m.t === "remote-copy") {
         receiveCopy(s, m);
-      } else if (p.approved && p.control && s.canCopy && m.t === "clipboard-sync") {
+      } else if (p.approved && p.control && (s.canCopy || s.phoneClipboard) && m.t === "clipboard-sync") {
         receiveClipboardSync(s, m);
       } else if (p.approved && p.control && s.canPaste && m.t === "paste-result") {
-        screenshotStatus(s, m.error ? safeText(m.error, 100) : "已將文字送到電腦的輸入位置。");
+        screenshotStatus(s, m.error ? safeText(m.error, 100) : s.phoneClipboard
+          ? "已傳至手機剪貼簿，在輸入欄長按即可貼上。" : "已將文字送到電腦的輸入位置。");
       } else if (p.approved && m.t === "screenshot-result" && s.screenshotTimer) {
         clearTimeout(s.screenshotTimer);
         s.screenshotTimer = null;
@@ -1142,7 +1152,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
           p.pc?.close();
           p.dc = p.pc = null;
         });
-      } else if (!fromDirect && !s.host && p.approved && m.t === "ice" && p.pc && m.candidate) {
+      } else if (!fromDirect && !s.host && p.approved && m.t === "ice" && m.candidate) {
         await acceptIceCandidate(p, m.candidate);
       }
 }
@@ -1169,7 +1179,7 @@ async function decodeJpeg(bytes) {
   }
 }
 function paint(s, p, image, w, h, format) {
-  if (!current(s) || s.peers.get(p.id) !== p || w <= 0 || h <= 0) return;
+  if (!current(s) || s.desktopLocked || s.peers.get(p.id) !== p || w <= 0 || h <= 0) return;
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
@@ -1189,6 +1199,8 @@ function paint(s, p, image, w, h, format) {
   }
   if (!s.hasPicture) {
     s.hasPicture = true;
+    $("switch-display").disabled = false;
+    if (s.canPaste) startControllerClipboardSync(s);
     clearTimeout(s.mediaTimer);
     $("first-picture").hidden = true;
     s.statTick = performance.now();
@@ -1320,10 +1332,7 @@ function request(s, p, name) {
         platform,
       });
       nextFrame(s);
-      direct(s, p).catch(() => {
-        p.pc?.close();
-        p.pc = null;
-      });
+      if (!s.desktopLocked) startDirect(s, p);
     }
     if (["error", "left", "denied"].includes(m.type)) s.relay.drop(p.id);
   };
@@ -1465,7 +1474,7 @@ function wireDirectChannel(s, p, dc) {
   };
   dc.onerror = () => { if (p.dc === dc) p.dc = null; };
   dc.onmessage = ({ data }) => {
-    if (!current(s) || s.peers.get(p.id) !== p || typeof data !== "string" || data.length > 96000) return;
+    if (!current(s) || s.peers.get(p.id) !== p || p.dc !== dc || typeof data !== "string" || data.length > 96000) return;
     let m;
     try { m = JSON.parse(data); } catch { return; }
     if (!m || typeof m !== "object") return;
@@ -1477,8 +1486,7 @@ function wireDirectChannel(s, p, dc) {
   };
 }
 async function acceptIceCandidate(p, candidate) {
-  if (!p.pc) return;
-  if (p.pc.remoteDescription) {
+  if (p.pc?.remoteDescription) {
     await p.pc.addIceCandidate(candidate).catch(() => {});
   } else {
     p.pendingIce ??= [];
@@ -1501,7 +1509,7 @@ async function direct(s, p, offer) {
     ? s.iceServers
     : [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
   const pc = (p.pc = new RTCPeerConnection({ iceServers }));
-  p.pendingIce = [];
+  p.pendingIce ??= [];
   pc.onicecandidate = (e) => {
     if (e.candidate && current(s) && s.peers.get(p.id) === p && p.pc === pc)
       s.relay.json(p.id, { t: "ice", candidate: e.candidate.toJSON() });
@@ -1530,7 +1538,7 @@ async function direct(s, p, offer) {
       const draw = (_now, metadata) => {
         if (
           !current(s) ||
-          !s.peers.has(p.id) ||
+          !s.peers.has(p.id) || p.pc !== pc ||
           pc.connectionState === "closed"
         )
           return;
@@ -1538,7 +1546,7 @@ async function direct(s, p, offer) {
         if (
           v.readyState >= 2 &&
           pc.connectionState === "connected" &&
-          !p.waitingScreen &&
+          !p.waitingScreen && !s.desktopLocked &&
           v.videoWidth > 2 &&
           v.videoHeight > 2 &&
           frameTime !== previousTime
@@ -1557,6 +1565,7 @@ async function direct(s, p, offer) {
       draw();
     };
     pc.onconnectionstatechange = () => {
+      if (p.pc !== pc) return;
       if (["failed", "disconnected", "closed"].includes(pc.connectionState)) {
         if (directVideo) {
           directVideo.hidden = true;
@@ -1692,6 +1701,7 @@ function receiveVideo(s, p, bytes) {
     if (p.decoder.decodeQueueSize > 6) {
       p.decoder.reset();
       p.needKey = true;
+      s.relay.json(p.id, {t: "need-full-image"});
       return;
     }
     p.decoder.decode(
@@ -1783,7 +1793,7 @@ function scrollSpeedFactor(bounds) {
   const raw = $("scroll-speed")?.value || "auto";
   if (raw === "auto") {
     if (bounds?.height > 0 && canvas.height > 0)
-      return Math.max(1, Math.min(2.5, canvas.height / bounds.height));
+      return Math.max(1.25, Math.min(3, 1.25 * canvas.height / bounds.height));
     return 1;
   }
   const value = Number(raw);
@@ -1885,7 +1895,8 @@ async function ensureAvcEncoder(s, p, width, height, fps) {
         packet[0] = chunk.type === "key" ? 1 : 0;
         new DataView(packet.buffer).setBigUint64(1, BigInt(Math.max(0, Math.round(chunk.timestamp))));
         chunk.copyTo(packet.subarray(9));
-        s.relay.send(p.id, 3, packet);
+        // A dropped inter-frame breaks the chain until the next key frame.
+        if (!s.relay.send(p.id, 3, packet)) p.forceAvcKey = true;
       },
       error() {
         p.noAVC = true;
@@ -1934,6 +1945,84 @@ async function tuneSender(s, p) {
     p.tuning = false;
   }
 }
+function startDirect(s, p) {
+  direct(s, p).catch(() => {
+    p.pc?.close();
+    p.pc = null;
+  });
+}
+function pauseMedia(p) {
+  p.dc?.close();
+  p.pc?.close();
+  p.dc = p.pc = p.sender = null;
+  p.direct = false;
+  p.pendingIce = [];
+  p.lastImage = p.jpegBase = p.receivedBase = p.nextJpeg = null;
+  p.screenRevision = (p.screenRevision || 0) + 1;
+  p.forceAvcKey = p.needKey = true;
+  closeAvcEncoder(p);
+  clearTimeout(p.avcTimer);
+  if (p.decoder && p.decoder.state !== "closed") p.decoder.close();
+  p.decoder = null;
+}
+function hostLock(s, locked) {
+  s.desktopLocked = locked;
+  if (locked) {
+    s.hasFrame = false;
+    s.source.width = 2;
+  }
+  for (const p of s.peers.values()) {
+    if (!p.approved || p.ending || !!p.paused === locked) continue;
+    p.paused = locked;
+    if (locked) {
+      s.relay.cancelImage(p.id);
+      pauseMedia(p);
+    }
+    s.relay.json(p.id, { t: "desktop-lock", locked });
+    if (!locked) startDirect(s, p);
+  }
+}
+function viewerLock(s, p, locked) {
+  s.desktopLocked = locked;
+  const notice = $("first-picture");
+  notice.hidden = false;
+  if (!locked) {
+    notice.textContent = "已解鎖，正在恢復畫面…";
+    return;
+  }
+  pauseMedia(p);
+  s.hasPicture = false;
+  s.tap = s.clipboardRequest = null;
+  clearTimeout(s.mediaTimer);
+  clearInterval(s.statsTimer);
+  s.inputPacer?.cancel();
+  stopControllerClipboardSync(s);
+  resetRemoteCopy(s);
+  keyboard(false);
+  $("paste-dialog").close();
+  $("switch-display").disabled = true;
+  if (directVideo) {
+    directVideo.hidden = true;
+    directVideo.srcObject = null;
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  $("stats").textContent = "已鎖定";
+  notice.textContent = "Windows 已鎖定。解鎖後會自動恢復，無須重新配對。";
+  if (!p.control) return;
+  const link = document.createElement("a");
+  link.href = "https://remotedesktop.google.com/access/";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "開啟 Chrome 遠端桌面（須事先設定）";
+  link.onclick = e => {
+    if (!e.isTrusted || !s.desktopLocked || !current(s)) return e.preventDefault();
+    if (window.ViewerScreen?.openRemoteLogin) {
+      e.preventDefault();
+      window.ViewerScreen.openRemoteLogin();
+    }
+  };
+  notice.append(link);
+}
 function nextFrame(s) {
   if (!current(s) || s.reading || s.local.readyState !== 1) return;
   // While a relay image is in flight, wait for the writer to request a fresh
@@ -1951,7 +2040,7 @@ function nextFrame(s) {
   s.captureProfiles = new Map(selected.map((p) => [p.id, p.profile]));
   const settings = selected.map((p) => p.profile);
   const now = performance.now();
-  const needsSharpJpeg = selected.some((p) => detailStream(p));
+  const needsSharpJpeg = selected.some((p) => detailStream(p) || (p.direct && p.profile.sharp));
   const fastVideoOnly = !needsSharpJpeg && selected.every((p) => p.direct || canHostAvc(p) || p.pc?.connectionState === "connected");
   s.captureEdge = Math.max(...settings.map((p) => p.edge));
   s.captureSharp = needsSharpJpeg;
@@ -1978,7 +2067,7 @@ function viewerScreens(s, p, screens) {
   button.hidden = p.screens.length < 2;
   const active = p.screens.findIndex((screen) => screen.id === p.screen);
   button.textContent = `螢幕 ${Math.max(1, active + 1)} / ${p.screens.length}`;
-  button.disabled = s.switchingScreen === true;
+  button.disabled = !!(s.switchingScreen || s.desktopLocked);
   if (p.screen && active < 0) {
     p.dc?.close();
     p.pc?.close();
@@ -2122,8 +2211,8 @@ function startCapture(s) {
           if (p.noAVC && !p.sendingImage) viewers.push(p);
           continue;
         }
-        if (encoder.encodeQueueSize > 2) {
-          p.forceAvcKey = true;
+        if (encoder.encodeQueueSize >= 2 || s.relay.videoBacklogged(p.id)) {
+          // The frame never entered the encoder. The reference chain is intact.
           continue;
         }
         p.nextFrame = now + 1000 / fps - 1;
@@ -2241,6 +2330,7 @@ function standby() {
         if (s.captureSequence && (e.data.byteLength < 5 || !s.reading ||
             new DataView(e.data).getUint32(0) !== frame)) return;
         try {
+          if (s.desktopLocked) hostLock(s, false);
           await s.frame(new Uint8Array(e.data, s.captureSequence ? 4 : 0), frame);
         } catch {
           if (s.captureNumber === frame)
@@ -2289,6 +2379,16 @@ function standby() {
         s.reading = false;
         updateHostScreens(s, m.screens);
         nextFrame(s);
+      }
+      if (m.type === "capture-locked" && m.frame === s.captureNumber) {
+        hostLock(s, true);
+        // Keep the approved session, requesting only lock status until unlock.
+        s.lockPoll = setTimeout(() => {
+          if (!current(s) || m.frame !== s.captureNumber) return;
+          s.reading = false;
+          nextFrame(s);
+        }, 500);
+        return;
       }
       if (m.type === "capture-busy" && m.frame === s.captureNumber) {
         s.reading = false;
@@ -2531,7 +2631,7 @@ function copySelection(s) {
 }
 function copyStored(id, success) {
   const s = viewerSession;
-  if (!s?.canCopy || s.copyDelivery !== id || !s.hasPicture || s.switchingScreen) return;
+  if (!(s?.canCopy || s?.phoneClipboard) || s.copyDelivery !== id || !s.hasPicture || s.switchingScreen) return;
   if (success) s.storedCopyVersion = s.copyVersion;
   $("save-copy").hidden = success;
   screenshotStatus(s, success ? "已複製，可在本機或遠端貼上。" : "已在遠端複製，點「存到本機」可在這台裝置貼上。");
@@ -2545,6 +2645,7 @@ async function localClipboard(action, text) {
       headers: { "Content-Type": "application/json", "X-Host-Token": token },
       body: JSON.stringify(text === undefined ? { action } : { action, text }),
     });
+    if (response.status === 423) return {locked: true};
     if (!response.ok) return null;
     return await response.json();
   } catch {
@@ -2557,13 +2658,14 @@ async function storeCopy(s, manual = false, quiet = false) {
     window.ViewerScreen.writeRemoteClipboard(id, s.remoteText);
     return;
   }
-  const nativeResult = await localClipboard("write", s.remoteText);
+  const write = localClipboard("write", s.remoteText);
+  s.writingClipboard = write;
+  const nativeResult = await write;
+  if (s.writingClipboard === write) s.writingClipboard = null;
+  if (!current(s) || s.copyDelivery !== id || !s.hasPicture) return;
+  if (nativeResult?.locked) return;
   if (nativeResult?.ok) {
-    if (!current(s) || s.copyDelivery !== id) return;
     s.lastLocalClipboardRev = nativeResult.revision;
-    s.lastSyncedText = s.remoteText;
-    // Also mirror to browser clipboard when permitted so same-page paste stays consistent.
-    navigator.clipboard?.writeText?.(s.remoteText).catch(() => {});
     if (quiet) {
       s.storedCopyVersion = s.copyVersion;
       $("save-copy").hidden = true;
@@ -2574,7 +2676,7 @@ async function storeCopy(s, manual = false, quiet = false) {
   }
   try {
     await navigator.clipboard.writeText(s.remoteText);
-    s.lastSyncedText = s.remoteText;
+    if (!current(s) || s.copyDelivery !== id || !s.hasPicture) return;
     if (quiet) {
       s.storedCopyVersion = s.copyVersion;
       $("save-copy").hidden = true;
@@ -2582,6 +2684,7 @@ async function storeCopy(s, manual = false, quiet = false) {
       copyStored(id, true);
     }
   } catch {
+    if (!current(s) || s.copyDelivery !== id || !s.hasPicture) return;
     if (quiet) {
       $("save-copy").hidden = false;
     } else {
@@ -2595,8 +2698,9 @@ async function storeCopy(s, manual = false, quiet = false) {
   }
 }
 function receiveCopy(s, m) {
-  if (!s.hasPicture || s.switchingScreen || m.context !== s.copyContext || document.hidden) return;
+  if (!s.hasPicture || s.switchingScreen || m.context !== s.copyContext) return;
   if (m.serial && m.serial !== s.copyPending) return;
+  if (m.version && m.version < (s.copyVersion || 0)) return;
   if (m.serial) {
     clearTimeout(s.copyTimeout);
     s.copyPending = null;
@@ -2607,63 +2711,72 @@ function receiveCopy(s, m) {
   }
   s.copyVersion = m.version;
   s.remoteText = m.text;
-  s.lastSyncedText = m.text;
   storeCopy(s);
 }
 function receiveClipboardSync(s, m) {
   if (!s.hasPicture || s.switchingScreen || !validClipboardText(m.text)) return;
-  if (m.text === s.lastSyncedText) return;
+  if (!Number.isSafeInteger(m.version) || m.version <= (s.copyVersion || 0)) return;
   s.copyVersion = m.version;
   s.remoteText = m.text;
-  s.lastSyncedText = m.text;
   storeCopy(s, false, true);
 }
-async function syncLocalClipboardToHost(s, force = false) {
-  if (!current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen || s.syncingLocalClipboard) return;
-  s.syncingLocalClipboard = true;
-  try {
-    if (token && !window.ViewerScreen) {
-      const check = await localClipboard("revision");
-      if (!current(s) || !check?.supported) return;
-      if (!force && check.revision === s.lastLocalClipboardRev) return;
-      const read = await localClipboard("read");
-      if (!current(s) || !read) return;
-      s.lastLocalClipboardRev = read.revision;
-      const text = normalizeClipboardText(read.text);
-      if (validClipboardText(text) && text !== s.lastSyncedText) {
-        s.lastSyncedText = text;
-        s.remoteText = null;
-        s.sendInput?.({ kind: "clipboard-set", text });
-      }
-      return;
-    }
-    if (!window.ViewerScreen && force && !document.hidden && navigator.clipboard?.readText) {
-      const text = normalizeClipboardText(await navigator.clipboard.readText().catch(() => null));
-      if (current(s) && validClipboardText(text) && text !== s.lastSyncedText) {
-        s.lastSyncedText = text;
-        s.remoteText = null;
-        s.sendInput?.({ kind: "clipboard-set", text });
-      }
-    }
-  } finally {
-    s.syncingLocalClipboard = false;
-  }
+function forwardLocalText(s, text) {
+  if (!current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen || !validClipboardText(text)) return;
+  resetRemoteCopy(s);
+  s.sendInput({ kind: "clipboard-set", text });
 }
-function startControllerClipboardSync(s) {
+window.remoteLocalClipboard = (generation, text) => {
+  const s = viewerSession;
+  if (!s || !generation || generation !== s.clipboardGeneration) return;
+  forwardLocalText(s, normalizeClipboardText(text));
+};
+function stopControllerClipboardSync(s) {
   clearInterval(s.clipboardPoll);
   s.clipboardPoll = null;
-  if (token && !window.ViewerScreen) {
-    localClipboard("revision").then((check) => {
-      if (!current(s) || !check?.supported) return;
-      s.lastLocalClipboardRev = check.revision;
-      s.clipboardPoll = setInterval(() => {
-        if (current(s)) syncLocalClipboardToHost(s, false);
-      }, 400);
-    });
+  s.clipboardGeneration = 0;
+  window.ViewerScreen?.setClipboardSync?.(0);
+}
+function startControllerClipboardSync(s) {
+  if (s.clipboardGeneration) return;
+  const generation = s.clipboardGeneration = ++clipboardSerial;
+  if (window.ViewerScreen) {
+    window.ViewerScreen.setClipboardSync?.(generation);
+    return;
   }
-  window.addEventListener("focus", () => {
-    if (current(s)) syncLocalClipboardToHost(s, true);
-  }, { signal: s.abort.signal });
+  if (!token) return; // Browser-only viewers can use an explicit paste action.
+  let busy = false, baseline = false;
+  const active = () => current(s) && s.clipboardGeneration === generation && s.hasPicture;
+  async function poll() {
+    if (!active() || busy || s.switchingScreen || s.writingClipboard) return;
+    busy = true;
+    const delivery = s.copyDelivery;
+    const revision = s.lastLocalClipboardRev;
+    const valid = () => active() && !s.switchingScreen && s.copyDelivery === delivery &&
+      revision === s.lastLocalClipboardRev;
+    try {
+      const check = await localClipboard("revision");
+      if (!valid()) return;
+      if (!check?.supported) {
+        baseline = false;
+        return;
+      }
+      // Only a new revision can initiate a sync, even when the window regains focus.
+      if (!baseline) {
+        baseline = true;
+        s.lastLocalClipboardRev = check.revision;
+        return;
+      }
+      if (check.revision === revision) return;
+      const read = await localClipboard("read");
+      if (!valid() || read?.revision !== check.revision) return;
+      s.lastLocalClipboardRev = read.revision;
+      forwardLocalText(s, normalizeClipboardText(read.text));
+    } finally {
+      busy = false;
+    }
+  }
+  poll();
+  s.clipboardPoll = setInterval(poll, 150);
 }
 async function pasteFromDesktopShortcut(s) {
   if (!current(s) || !s.canPaste || !s.hasPicture || s.switchingScreen) return;
@@ -2676,6 +2789,7 @@ async function pasteFromDesktopShortcut(s) {
   if (token && !window.ViewerScreen) {
     const read = await localClipboard("read");
     if (!current(s)) return;
+    if (read?.locked) return;
     if (read && read.revision !== null) {
       s.lastLocalClipboardRev = read.revision;
       text = normalizeClipboardText(read.text);
@@ -2685,8 +2799,7 @@ async function pasteFromDesktopShortcut(s) {
     text = normalizeClipboardText(await navigator.clipboard.readText().catch(() => null));
     if (!current(s)) return;
   }
-  if (validClipboardText(text) && text !== s.remoteText) {
-    s.lastSyncedText = text;
+  if (validClipboardText(text) && (s.phoneClipboard || text !== s.remoteText)) {
     pasteText(s, text, true, seenCopy);
   } else {
     s.sendInput({ kind: "paste-remote" });
@@ -2694,7 +2807,7 @@ async function pasteFromDesktopShortcut(s) {
 }
 $("copy-button").onclick = e => { if (e.isTrusted) copySelection(viewerSession); };
 $("save-copy").onclick = e => {
-  if (e.isTrusted && viewerSession?.canCopy && viewerSession.remoteText) storeCopy(viewerSession, true);
+  if (e.isTrusted && viewerSession?.remoteText) storeCopy(viewerSession, true);
 };
 $("copy-close").onclick = () => $("copy-dialog").close();
 $("copy-dialog").onclose = () => { $("copy-text").value = ""; };
@@ -2744,6 +2857,7 @@ async function readClipboard(fromShortcut = false) {
   }
   if (token && !window.ViewerScreen) {
     const read = await localClipboard("read");
+    if (read?.locked) return;
     if (read && read.revision !== null) {
       s.lastLocalClipboardRev = read.revision;
       clipboardText(request, normalizeClipboardText(read.text) ?? "");

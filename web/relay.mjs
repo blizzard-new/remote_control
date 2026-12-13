@@ -241,12 +241,15 @@ export class Relay {
     };
     drain();
   }
+  videoBacklogged(id) {
+    return this.peers.get(id)?.low?.length >= 2 || this.ws.bufferedAmount > 240000;
+  }
   send(id, type, payload) {
     const peer = this.peers.get(id);
     if (!peer || this.closed || this.ws.readyState !== 1) return;
     if (type === 2 && (peer.pending > 1 || this.ws.bufferedAmount > 420000))
       return;
-    if (type === 3 && payload[0] === 0 && (peer.low?.length > 2 || this.ws.bufferedAmount > 420000))
+    if (type === 3 && payload[0] === 0 && this.videoBacklogged(id))
       return;
     if (peer.pending > 350) {
       this.drop(id);

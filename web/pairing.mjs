@@ -392,9 +392,13 @@ export class HostChannels {
     const r = this.routes.get(id);
     return r?.relay.sendImage(r.remote, image, parts, patch, windowFps);
   }
+  videoBacklogged(id) {
+    const r = this.routes.get(id);
+    return !r || r.relay.videoBacklogged(r.remote);
+  }
   send(id, type, data) {
     const r = this.routes.get(id);
-    r?.relay.send(r.remote, type, data);
+    return r?.relay.send(r.remote, type, data);
   }
   drop(id) {
     const r = this.routes.get(id);
