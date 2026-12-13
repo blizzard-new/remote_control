@@ -29,7 +29,7 @@ export function wheelPixels(event, bounds, lineHeight = 16) {
 // Send isolated input immediately. A burst gets one position or accumulated
 // wheel delta per interval, with discrete input kept in its original order.
 export function paceInput(send, clock = performance, timers = globalThis) {
-  const interval = 1000 / 90;
+  const interval = 1000 / 120;
   let last = -Infinity, pending = null, timer = null;
   function flush() {
     timers.clearTimeout(timer);
@@ -309,7 +309,7 @@ export function attachInput(video, send, {detectText = false, repeatDelete = tru
     }
     const point = position(event, true);
     if (!point) return;
-    if (!dragging && Math.hypot(event.clientX - touchStart.x, event.clientY - touchStart.y) >= 8) {
+    if (!dragging && Math.hypot(event.clientX - touchStart.x, event.clientY - touchStart.y) >= 6) {
       touchButton(true, touchStart.point);
       dragging = true;
     }

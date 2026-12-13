@@ -2,7 +2,9 @@
 import asyncio
 import ctypes
 from datetime import datetime
-import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from .session import SessionState
 from io import BytesIO
 from pathlib import Path
 import platform
@@ -156,6 +158,11 @@ class PrimaryScreen:
         self.desktop = desktop
         self._win_capture = None
         self._last_signature = None
+        self._worker = None
+        self._session = SessionState()
+
+    def session_locked(self, *, refresh=False):
+        return self._session.check(refresh=refresh)
 
     def x11_display(self):
         reason = getattr(self.desktop, "x11_session_issue", None)
@@ -185,6 +192,8 @@ class PrimaryScreen:
         return []
 
     def _snapshot(self, edge, sharp, monitor=None, *, motion=False, skip_duplicate=False):
+        if not skip_duplicate:
+            self._last_signature = None
         if sys.platform == "darwin":
             # Source installs and older Macs use Apple's system capture tool.
             with tempfile.TemporaryDirectory() as directory:
@@ -198,14 +207,17 @@ class PrimaryScreen:
                 if self._win_capture is None:
                     self._win_capture = _WindowsFastCapture()
                 bounds, raw = self._win_capture.grab_raw(monitor)
-                digest = hashlib.blake2b(memoryview(raw), digest_size=16).digest()
-                signature = (bounds, edge, sharp, motion, digest)
-                if skip_duplicate and signature == self._last_signature:
-                    return None
-                self._last_signature = signature
+                if skip_duplicate:
+                    # The DIB is overwritten by the next BitBlt. Keep one immutable
+                    # copy only for JPEG relay, and compare bytes without hashing.
+                    signature = (bounds, edge, sharp, motion, bytes(raw))
+                    if signature == self._last_signature:
+                        return None
+                    self._last_signature = signature
                 image = Image.frombuffer("RGB", (bounds[2], bounds[3]), raw, "raw", "BGRX", 0, 1)
                 return self._encode(image, edge, sharp, motion=motion)
             except OSError:
+                self._last_signature = None
                 if self._win_capture is not None:
                     self._win_capture.close()
                 with _windows_grab(monitor) as image:
@@ -215,8 +227,7 @@ class PrimaryScreen:
             # Explicit X11 selection avoids platform tools or XWayland fallbacks.
             with ImageGrab.grab(xdisplay=display, bbox=monitor.bounds if monitor else None) as image:
                 if skip_duplicate:
-                    digest = hashlib.blake2b(image.tobytes(), digest_size=16).digest()
-                    signature = (monitor.bounds if monitor else None, image.size, edge, sharp, motion, digest)
+                    signature = (monitor.bounds if monitor else None, image.size, edge, sharp, motion, image.tobytes())
                     if signature == self._last_signature:
                         return None
                     self._last_signature = signature
@@ -267,9 +278,14 @@ class PrimaryScreen:
 
     async def frame(self, edge=1920, sharp=False, monitor=None, *, motion=False, skip_duplicate=False):
         async with self.lock:
-            return await asyncio.to_thread(
-                self._frame, edge, sharp, monitor, motion=motion, skip_duplicate=skip_duplicate,
-            )
+            work = partial(self._frame, edge, sharp, monitor, motion=motion, skip_duplicate=skip_duplicate)
+            if sys.platform != "win32":
+                return await asyncio.to_thread(work)
+            # GetDC/ReleaseDC must run on the same thread. Serializing close
+            # here also protects the DIB when the asyncio caller is cancelled.
+            if self._worker is None:
+                self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="capture")
+            return await asyncio.get_running_loop().run_in_executor(self._worker, work)
 
     @property
     def windows_screenshots(self):
@@ -286,11 +302,22 @@ class PrimaryScreen:
             return await asyncio.to_thread(_save_windows_screenshot, monitor)
 
     async def stop(self):
+        async with self.lock:
+            worker, self._worker = self._worker, None
+            if worker is None:
+                self._reset()
+                return
+            try:
+                await asyncio.shield(asyncio.get_running_loop().run_in_executor(worker, self._reset))
+            finally:
+                worker.shutdown(wait=True)
+
+    def _reset(self):
         self._last_signature = None
         if self._win_capture is not None:
             capture = self._win_capture
             self._win_capture = None
-            await asyncio.to_thread(capture.close)
+            capture.close()
 
 
 def _windows_grab(monitor):

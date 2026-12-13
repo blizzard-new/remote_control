@@ -26,6 +26,31 @@ public class DesktopViewerActivity extends Activity {
     private boolean immersive;
     private boolean waitingForKeyboardFocus;
     private int keyboardRequest;
+    private int clipboardSession;
+    private long clipboardSince;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardListener = this::syncClipboard;
+
+    private void setClipboardSession(int token) {
+        if (token == clipboardSession) return;
+        ClipboardManager manager = getSystemService(ClipboardManager.class);
+        if (clipboardSession != 0) manager.removePrimaryClipChangedListener(clipboardListener);
+        clipboardSession = token;
+        if (token != 0) {
+            clipboardSince = System.currentTimeMillis();
+            manager.addPrimaryClipChangedListener(clipboardListener);
+        }
+    }
+
+    private void syncClipboard() {
+        if (clipboardSession == 0 || !immersive || viewer == null || !viewer.hasWindowFocus()) return;
+        long now = System.currentTimeMillis();
+        String text = SharedText.changed(getSystemService(ClipboardManager.class), clipboardSince);
+        if (text == null) return;
+        clipboardSince = now;
+        viewer.evaluateJavascript("window.remoteLocalClipboard?.(" + clipboardSession + "," +
+                JSONObject.quote(text) + ")", null);
+    }
+
     private AppUpdates updates;
     private void updateState() {
         if (updates == null || viewer == null) return;
@@ -36,6 +61,7 @@ public class DesktopViewerActivity extends Activity {
     private void fullScreen(boolean active) {
         immersive = active;
         if (!active) {
+            setClipboardSession(0);
             waitingForKeyboardFocus = false;
             if (viewer != null) viewer.setRemoteEditorToken(0);
             setViewerFrameRate(0);
@@ -67,6 +93,7 @@ public class DesktopViewerActivity extends Activity {
         super.onWindowFocusChanged(focus);
         if (focus && immersive) {
             fullScreen(true);
+            if (viewer != null) viewer.post(this::syncClipboard);
             if (waitingForKeyboardFocus && viewer != null) showViewerKeyboard(viewer);
         }
     }
@@ -170,18 +197,27 @@ public class DesktopViewerActivity extends Activity {
                         }
                     });
                 }
+                @JavascriptInterface public void openRemoteLogin() {
+                    runOnUiThread(() -> {
+                        if (viewer != view || !immersive || !view.hasWindowFocus()) return;
+                        try {
+                            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://remotedesktop.google.com/access/")));
+                        } catch (android.content.ActivityNotFoundException unavailable) {
+                            Toast.makeText(DesktopViewerActivity.this, "找不到可開啟連結的瀏覽器", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+                @JavascriptInterface public void setClipboardSync(int token) {
+                    runOnUiThread(() -> {
+                        if (viewer == view) setClipboardSession(immersive ? token : 0);
+                    });
+                }
                 @JavascriptInterface public void writeRemoteClipboard(int request, String text) {
                     runOnUiThread(() -> {
                         if (viewer != view || !immersive) return;
-                        boolean stored = false;
-                        if (view.hasWindowFocus() && text != null && !text.isEmpty() && text.length() <= 16384
-                                && text.codePointCount(0, text.length()) <= 8192) {
-                            try {
-                                getSystemService(ClipboardManager.class).setPrimaryClip(
-                                        ClipData.newPlainText("Uniway Remote", text));
-                                stored = true;
-                            } catch (SecurityException ignored) { /* The viewer offers a manual retry. */ }
-                        }
+                        boolean stored = view.hasWindowFocus() &&
+                                SharedText.write(getSystemService(ClipboardManager.class), text);
                         view.evaluateJavascript("window.remoteCopyStored?.(" + request + "," + stored + ")", null);
                     });
                 }
@@ -232,6 +268,7 @@ public class DesktopViewerActivity extends Activity {
                         java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
             @Override public void onPageStarted(WebView web, String url, Bitmap favicon) {
+                setClipboardSession(0);
                 view.navigationStarted();
                 if (!DesktopOrigin.matches(origin, url)) fail("請直接輸入目標電腦的 HTTPS 觀看網址。");
             }

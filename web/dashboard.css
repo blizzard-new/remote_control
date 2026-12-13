@@ -694,6 +694,13 @@ summary {
 #first-picture {
   pointer-events: none;
 }
+#first-picture a {
+  display: block;
+  margin-top: 12px;
+  padding: 8px;
+  color: #b8e1ff;
+  pointer-events: auto;
+}
 #connected-list button {
   margin: 4px 8px;
 }

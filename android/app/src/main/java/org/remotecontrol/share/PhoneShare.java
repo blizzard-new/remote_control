@@ -179,6 +179,10 @@ final class PhoneShare implements AutoCloseable {
     for (Channel c : channels.values()) c.host.appendConnected(out);
   }
 
+  synchronized void syncForegroundText(android.content.ClipboardManager clipboard) {
+    if (sharing && !closed) for (Channel c : channels.values()) c.host.syncForegroundText(clipboard);
+  }
+
   synchronized int viewers() {
     int count = 0;
     for (Channel c : channels.values()) count += c.host.viewers();

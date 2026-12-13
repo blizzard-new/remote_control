@@ -178,7 +178,7 @@ test('online pointer bursts keep the newest position, wheel distance and ordered
     if (!now) assert.deepEqual(sent, [move(0)]);
   }
   pacer.push(click);
-  assert.ok(sent.length <= 93);
+  assert.ok(sent.length > 100 && sent.length <= 122);
   assert.deepEqual(sent.slice(-2), [move(1), click]);
   const count = sent.length;
   for (let i = 0; i < 240; i++, now += 4) {
@@ -188,7 +188,7 @@ test('online pointer bursts keep the newest position, wheel distance and ordered
   pacer.push(wheel(-3));
   pacer.push({kind:'release'});
   const scroll = sent.slice(count, -2);
-  assert.ok(scroll.length <= 90);
+  assert.ok(scroll.length <= 116);
   assert.equal(scroll.reduce((n, e) => n + e.dy, 0), 360);
   assert.equal(scroll.reduce((n, e) => n + e.dx, 0), -90);
   assert.deepEqual(sent.slice(-2), [wheel(-3), {kind:'release'}]);

@@ -36,8 +36,8 @@ public final class PhoneControl extends AccessibilityService {
                 (float) Math.max(-m.heightPixels * .45, Math.min(m.heightPixels * .45, wheelY * 3));
             float endX = Math.max(1, Math.min(m.widthPixels - 2, anchorX - dx));
             float endY = Math.max(1, Math.min(m.heightPixels - 2, anchorY - dy));
-            gesture(anchorX, anchorY, endX, endY, 150);
-            nextWheel = SystemClock.uptimeMillis() + 160;
+            gesture(anchorX, anchorY, endX, endY, 90);
+            nextWheel = SystemClock.uptimeMillis() + 100;
           }
           wheelX = wheelY = 0;
         }
@@ -115,6 +115,15 @@ public final class PhoneControl extends AccessibilityService {
     }
   }
 
+  static synchronized boolean controls(Object peer) {
+    return controller == peer && service != null && service.fullDisplay();
+  }
+
+  static synchronized boolean receiveText(Object peer, String text) {
+    if (!controls(peer) || !service.userScreen()) return false;
+    return SharedText.write(service.getSystemService(android.content.ClipboardManager.class), text);
+  }
+
   static synchronized void input(Object peer, JSONObject event) {
     if (service == null || controller != peer || event == null) return;
     if ("move".equals(event.optString("kind"))) return;
@@ -174,7 +183,7 @@ public final class PhoneControl extends AccessibilityService {
       } else if (pressed != 0) {
         long duration = SystemClock.uptimeMillis() - pressed;
         pressed = 0;
-        gesture(startX, startY, x, y, Math.min(1500, Math.max(60, duration)));
+        gesture(startX, startY, x, y, Math.min(1500, Math.max(40, duration)));
       }
     } else if (kind.equals("wheel")) {
       double dx = e.optDouble("dx", 0), dy = e.optDouble("dy", 0);
@@ -185,7 +194,7 @@ public final class PhoneControl extends AccessibilityService {
       wheelY += dy;
       if (!wheelScheduled) {
         wheelScheduled = true;
-        main.postAtTime(scroll, Math.max(SystemClock.uptimeMillis() + 20, nextWheel));
+        main.postAtTime(scroll, Math.max(SystemClock.uptimeMillis() + 10, nextWheel));
       }
     }
   }

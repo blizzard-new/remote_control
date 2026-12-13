@@ -167,12 +167,14 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
         if (remembered) identify.accept(p.name, p.platform);
         p.approved = true;
         p.control = control && !p.viewOnly;
+        p.clipboardSince = System.currentTimeMillis();
         send(
             p,
             1,
             new JSONObject()
                 .put("t", "approved")
                 .put("control", p.control)
+                .put("phoneClipboard", p.control).put("paste", p.control)
                 .put("name", displayName.get())
                 .put("platform", "Android")
                 .put("qualityControls", true).put("maxFps", 120)
@@ -183,6 +185,24 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
       } else drop(id);
     } catch (Exception e) {
       drop(id);
+    }
+  }
+
+  // Android permits reading a clipboard only while our own activity has focus.
+  synchronized void syncForegroundText(android.content.ClipboardManager clipboard) {
+    for (Peer p : peers.values()) {
+      if (!sharing || !p.approved || !p.control || !PhoneControl.controls(p)) continue;
+      long now = System.currentTimeMillis();
+      String text = SharedText.changed(clipboard, p.clipboardSince);
+      if (text == null) return;
+      p.clipboardSince = now;
+      try {
+        send(p, 1, new JSONObject().put("t", "clipboard-sync").put("version", ++p.clipboardVersion)
+            .put("text", text).toString().getBytes(StandardCharsets.UTF_8));
+      } catch (Exception failure) {
+        drop(p.id);
+      }
+      return;
     }
   }
 
@@ -375,7 +395,18 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
         p.lastImage = null;
         p.profile(m);
       } else if (p.approved && p.control && "input".equals(m.optString("t"))) {
-        PhoneControl.input(p, m.optJSONObject("event"));
+        JSONObject event = m.optJSONObject("event");
+        if (event == null) return;
+        String kind = event.optString("kind");
+        if (kind.equals("clipboard-set") || kind.equals("paste")) {
+          boolean stored = sharing && event.opt("text") instanceof String
+              && PhoneControl.receiveText(p, event.getString("text"));
+          if (kind.equals("paste") || !stored) {
+            JSONObject result = new JSONObject().put("t", "paste-result");
+            if (!stored) result.put("error", "請先在已解鎖的手機上開啟一般 App，再按「傳至手機」。");
+            send(p, 1, result.toString().getBytes(StandardCharsets.UTF_8));
+          }
+        } else PhoneControl.input(p, event);
       }
     } catch (Exception e) {
       drop(id);
@@ -438,7 +469,8 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
     final long started = android.os.SystemClock.elapsedRealtime();
     final int id;
     final byte[] tx, rx;
-    long outgoing, incoming;
+    long outgoing, incoming, clipboardSince;
+    int clipboardVersion;
     boolean approved, control, viewOnly, redirected, awaitControl, rememberDecision;
     String reason;
     boolean avc, needsKey=true;
