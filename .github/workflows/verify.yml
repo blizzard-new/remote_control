@@ -137,6 +137,12 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Confirm SDK tools recognize the pinned production APK
+        run: |
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/blizzard-new/remote_control/releases/download/v0.5.20/RemoteControl-Android.apk \
+            -o "$RUNNER_TEMP/production.apk"
+          python3 -c 'import sys; sys.path.insert(0, "../packaging"); from verify_android import inspect; print(inspect(sys.argv[1]))' "$RUNNER_TEMP/production.apk"
       - name: Confirm the release gate rejects the test APK
         run: |
           if python3 ../packaging/verify_android.py app/build/outputs/apk/debug/app-debug.apk --tag v0.5.21 > gate.log 2>&1; then

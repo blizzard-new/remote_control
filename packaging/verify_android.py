@@ -25,8 +25,12 @@ def build_tools():
 
 
 def parse_apk(certs, badging, pin):
-    signers = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)$", certs, re.M)
-    if not re.fullmatch("[0-9a-f]{64}", pin) or [s.lower() for s in signers] != [pin]:
+    # SDK 37 labels the signer by signing scheme (e.g. "V3.0 Signer:").
+    # Count all certificate lines first so a second, unfamiliar signer fails closed.
+    lines = [line for line in certs.splitlines() if "certificate SHA-256 digest:" in line]
+    signer = re.fullmatch(r"(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})",
+                          lines[0]) if len(lines) == 1 else None
+    if not re.fullmatch("[0-9a-f]{64}", pin) or not signer or signer[1].lower() != pin:
         raise ValueError("APK signer does not match the pinned release certificate")
     if "application-debuggable" in badging or "application-testOnly" in badging:
         raise ValueError("Debug or test APK is not a release")

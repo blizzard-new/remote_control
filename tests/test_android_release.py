@@ -14,7 +14,11 @@ class AndroidReleaseTests(unittest.TestCase):
         signer = "Signer #1 certificate SHA-256 digest: " + pin
         apk = "package: name='org.remotecontrol.share' versionCode='26' versionName='0.5.21'"
         self.assertEqual(release.parse_apk(signer, apk, pin), ("0.5.21", 26))
+        sdk37 = signer.replace("Signer #1", "V3.0 Signer:")
+        self.assertEqual(release.parse_apk(sdk37, apk, pin), ("0.5.21", 26))
         for certs, manifest in [
+            (sdk37.replace(pin, "b" * 64), apk), (signer + "\n" + sdk37, apk),
+            (sdk37 + "\nUnknown certificate SHA-256 digest: " + pin, apk),
             ("", apk), (signer.replace(pin, "b" * 64), apk), (signer + "\n" + signer, apk),
             (signer, apk + "\napplication-debuggable"), (signer, apk.replace("share", "other")),
         ]:
