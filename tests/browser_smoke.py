@@ -496,7 +496,7 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
         from PIL import Image
 
         class ColorScreen:
-            locked = False
+            locked = True
 
             def session_locked(self, *, refresh=False):
                 return self.locked
@@ -566,6 +566,12 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     await ctrl.locator("#remembered button").first.click()
                     await ctrl.locator("#action-connect").click()
                     await expect(ctrl.locator("#stage")).to_be_visible(timeout=15000)
+                    # A previously approved controller may arrive while the host is already locked.
+                    await expect(ctrl.locator("#first-picture")).to_contain_text("Windows 已鎖定")
+                    await expect(ctrl.locator("#first-picture a")).to_have_attribute(
+                        "href", "https://remotedesktop.google.com/access/")
+                    await expect(ctrl.locator("#direct-video")).to_be_hidden()
+                    ColorScreen.locked = False
                     await expect(ctrl.locator("#first-picture")).to_be_hidden(timeout=15000)
                     # Direct WebRTC P2P video + P2P control DataChannel connect over loopback.
                     await expect(ctrl.locator("#stats")).to_contain_text("直連 WebRTC", timeout=15000)

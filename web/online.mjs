@@ -1516,6 +1516,9 @@ async function direct(s, p, offer) {
   };
   if (s.host) {
     p.sender = pc.addTrack(s.stream.getVideoTracks()[0], s.stream);
+    // Encoder settings belong to this sender, even if the display size did
+    // not change while the session was locked.
+    p.tuned = null;
     wireDirectChannel(s, p, pc.createDataChannel("control", { ordered: true }));
     await pc.setLocalDescription(await pc.createOffer());
   } else {
@@ -1920,7 +1923,8 @@ async function tuneSender(s, p) {
   if (p.tuned === key) return;
   try {
     p.tuning = true;
-    const params = p.sender.getParameters();
+    const sender = p.sender;
+    const params = sender.getParameters();
     if (!params.encodings?.length) return;
     params.degradationPreference = sharp ? "maintain-resolution" : "balanced";
     Object.assign(params.encodings[0], {
@@ -1937,8 +1941,8 @@ async function tuneSender(s, p) {
         ),
       ),
     });
-    await p.sender.setParameters(params);
-    p.tuned = key;
+    await sender.setParameters(params);
+    if (p.sender === sender) p.tuned = key;
   } catch {
     /* The captured stream and JPEG relay still follow the target. */
   } finally {

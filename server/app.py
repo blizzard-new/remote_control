@@ -260,9 +260,13 @@ class Room:
             # capture must not create a backlog of deadlines to catch up with.
             # Rapid wheel/key events may wake every request early. Never let
             # those early frames accumulate a future deadline after input stops.
-            self.capture_wake.clear()
             now = perf_counter()
-            self.last_capture = min(now, max(deadline, now - min(0.002, interval / 4)))
+            # On Windows asyncio can expire a timer almost one clock tick
+            # early. Preserve its deadline unless actual input woke the loop.
+            if self.capture_wake.is_set():
+                self.capture_wake.clear()
+                deadline = min(deadline, now)
+            self.last_capture = max(deadline, now - min(0.002, interval / 4))
             profile = {"edge": edge, "sharp": sharp}
             if monitor is not None:
                 profile["monitor"] = monitor

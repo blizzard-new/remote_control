@@ -452,3 +452,21 @@ class SignalingTest(unittest.IsolatedAsyncioTestCase):
                 room.capture_wake.set()
                 await room.capture_frame(room.host, 60, 1920, False, None, number, False)
         self.assertLessEqual(room.last_capture, 100.001)
+
+    async def test_early_timer_expiry_preserves_frame_pacing(self):
+        from server.app import Room
+        from unittest.mock import AsyncMock, Mock
+        capture = Mock(supports_fast_frame=False, session_locked=None, frame=AsyncMock(return_value=b'x'))
+        room = Room("admin", self.desktop, [], capture)
+        room.host = AsyncMock()
+        room.peers["controller"] = Mock(approved=True)
+        room.last_capture = 100.0
+
+        async def early_timeout(wait, timeout):
+            wait.close()
+            raise TimeoutError
+
+        with patch("server.app.perf_counter", return_value=100.004), \
+                patch("server.app.asyncio.wait_for", early_timeout):
+            await room.capture_frame(room.host, 60, 1920, False, None, 1, False)
+        self.assertAlmostEqual(room.last_capture, 100.0 + 1 / 60)
