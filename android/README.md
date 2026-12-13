@@ -1,12 +1,14 @@
 # Android 螢幕分享端
 
-Android 8.0 以上可控制 Windows 或 Mac，也可讓電腦操作手機或平板。請在兩端安裝 0.3.0，從首頁的「控制電腦或其他裝置」或「選擇分享畫面」開始。
+Android 8.0 以上可控制 Windows 或 Mac，也可讓電腦操作手機或平板。請在兩端安裝[最新正式版](https://github.com/blizzard-new/remote_control/releases/latest)，從裝置列表選擇連線對象。
 
 首次連線時，在控制端輸入分享端的四位數，核對識別字串後按「允許操作」。要控制 Android，請先透過「啟用手機觸控操作」在系統開啟這個 App 的無障礙手勢服務。電腦支援點擊、拖曳、長按、捲動、Esc 返回及 Home 回主畫面。已配對裝置可點名稱連線，兩個方向共用這次配對；每次分享仍需裝置上的同意，可從通知停止。鎖定螢幕與系統權限操作須在手機上完成。
 
 以下的區網專用模式位於「進階連線設定」。這個模式可選 H.264 畫質並在瀏覽器觀看。
 
-## 建置與安裝
+## 測試版建置與安裝
+
+僅在測試裝置使用下列指令。測試版無法與正式版互相覆蓋，切勿將測試 APK 更名後上傳至 Releases。
 
 用 Android Studio 開啟本目錄，安裝 Android SDK Platform 35，使用 Gradle 8.9、Android Gradle Plugin 8.7.3 和 JDK 17。選取已啟用 USB 偵錯的手機，按 Run 安裝。命令列亦可在本目錄執行：
 
@@ -60,3 +62,31 @@ adb shell svc wifi enable
 ```
 
 若只需建置與檢查，執行 `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug`。
+
+## 正式版發行
+
+正式版沿用 0.5.20 的金鑰。離線加密備份金鑰庫和密碼並分開保管，勿提交到 Git 或 CI。儲存庫只存放公開憑證的 SHA-256 指紋 `android/release-cert.sha256`。不要為了讓檢查通過更換指紋。
+
+1. 提升 `versionCode`、`versionName` 和各平台版本，合併至 main。記下相同原始碼的 Build and test 成功執行編號。
+2. 在乾淨的 main 工作目錄設定 `ANDROID_HOME`、`ANDROID_RELEASE_KEYSTORE` 和 `ANDROID_PASSWORD_FILE` 的絕對路徑。從儲存庫根目錄執行以下指令，將版本與執行編號換成當次的值。
+
+```sh
+tag=v0.5.21
+build=123456789
+sha=$(git rev-parse HEAD)
+previous=$(mktemp -d)
+gh release download -p RemoteControl-Android.apk -D "$previous"
+(cd android && ./gradlew :app:assembleRelease)
+bash packaging/sign_android.sh "$tag" "$previous/RemoteControl-Android.apk" packaging/release
+gh release create "$tag" --draft --target "$sha" --title "Uniway Remote $tag" --notes-file /path/to/release-notes.md
+git switch -c "release-assets/$tag"
+echo "$build" > packaging/release/build-id
+git add -f packaging/release/RemoteControl-Android.apk packaging/release/build-id
+git commit -m "Stage signed APK for $tag"
+git push origin "release-assets/$tag"
+```
+
+3. GitHub Actions 的 Verify and stage release downloads 會檢查 main 來源、測試結果、套件名稱、正式簽章、非偵錯狀態、版本遞增，在 Android 15 模擬器以舊 APK 覆蓋升級至新版。全部通過後才會將對應平台的檔案與 SHA256SUMS.txt 上傳到草稿。
+4. 核對草稿內唯一 APK 的 SHA-256 與簽名後的檔案相符，再用 `gh release edit "$tag" --draft=false --latest` 發布。不要手動替換草稿附件。發行分支不合併入 main。
+
+Android 正式版啟動或隔六小時後回到前景時檢查 GitHub。背景下載只在 App 仍執行時進行。按「立即更新」後會再次驗證大小、SHA-256、套件、版本和正式簽章，透過 Android 系統安裝程式原地更新。配對與個人設定不存入更新快取。

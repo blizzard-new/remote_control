@@ -1,0 +1,105 @@
+name: Verify and stage release downloads
+
+on:
+  push:
+    branches: ['release-assets/v*']
+    paths: ['packaging/release/RemoteControl-Android.apk', 'packaging/release/build-id']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+      build: ${{ steps.source.outputs.build }}
+      digest: ${{ steps.source.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        name: Require a successful build of the main tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME#release-assets/}
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(git rev-parse HEAD^)
+          test "$sha" = "$(git rev-parse origin/main)"
+          git diff --exit-code "$sha" HEAD -- . ':!packaging/release/RemoteControl-Android.apk' ':!packaging/release/build-id'
+          build=$(cat packaging/release/build-id)
+          [[ "$build" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$build" > run.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.conclusion == "success" and .head_repository.full_name == $repo and .path == ".github/workflows/verify.yml"' run.json
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$(jq -r .head_sha run.json)" --jq .tree.sha)
+          test "$tree" = "$(git rev-parse "$sha^{tree}")"
+          gh release download --pattern RemoteControl-Android.apk --dir previous
+          apk=packaging/release/RemoteControl-Android.apk
+          python3 packaging/verify_android.py "$apk" --tag "$tag" --previous previous/RemoteControl-Android.apk
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Upgrade the previously published APK in place on Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            bash android/tests/check-installed.sh ${{ steps.source.outputs.tag }}
+  upload:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ needs.verify.outputs.sha }}
+      APK_DIGEST: ${{ needs.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ needs.verify.outputs.build }}
+          github-token: ${{ github.token }}
+          path: build-artifacts
+      - name: Upload only verified downloads to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir downloads
+          cp build-artifacts/Windows-desktop-host/RemoteControlHost.exe downloads/RemoteControl-Windows-x64.exe
+          cp build-artifacts/Windows-desktop-host/RemoteControl-Setup-Windows-x64.exe downloads/
+          cp build-artifacts/Mac-host-macos-15/RemoteControl-macOS-arm64.{zip,pkg} downloads/
+          cp build-artifacts/Mac-host-macos-15-intel/RemoteControl-macOS-x86_64.{zip,pkg} downloads/
+          cp build-artifacts/Linux-desktop-host/RemoteControl-Linux-amd64.deb downloads/
+          cp packaging/release/RemoteControl-Android.apk downloads/
+          git archive --format=zip --output=downloads/RemoteControl-Server-Windows.zip "$SHA" .dockerignore deploy relay requirements.txt
+          cd downloads
+          echo "$APK_DIGEST  RemoteControl-Android.apk" | sha256sum --check
+          sha256sum RemoteControl* > SHA256SUMS.txt
+          gh release view "$TAG" --json isDraft,targetCommitish | jq -e --arg sha "$SHA" '.isDraft and .targetCommitish == $sha'
+          gh release upload "$TAG" --clobber RemoteControl* SHA256SUMS.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases" | jq -e --arg tag "$TAG" --arg digest "sha256:$APK_DIGEST" '
+            .[] | select(.tag_name == $tag and .draft) |
+            [.assets[] | select(.name | endswith(".apk")) | .digest] == [$digest]'
