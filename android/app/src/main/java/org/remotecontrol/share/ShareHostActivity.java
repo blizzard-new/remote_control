@@ -278,6 +278,7 @@ public final class ShareHostActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (updates != null) updates.paused();
         previousViewers = -1;
         main.removeCallbacks(refresh);
         super.onPause();

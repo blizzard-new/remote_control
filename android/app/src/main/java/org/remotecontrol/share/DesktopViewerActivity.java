@@ -307,7 +307,10 @@ public class DesktopViewerActivity extends Activity {
         if (onlineMode() && viewer != null) viewer.evaluateJavascript("window.openDeviceList?.()", null);
     }
 
+    boolean viewing() { return immersive; }
+
     @Override public void onPause() {
+        if (updates != null) updates.paused();
         if (viewer != null) viewer.onPause();
         super.onPause();
     }

@@ -74,7 +74,7 @@ jobs:
       - if: runner.os == 'Windows'
         name: Verify the installed Windows version after upgrading
         shell: pwsh
-        run: ./packaging/smoke_windows_setup.ps1 dist/RemoteControl-Setup-Windows-x64.exe 0.5.20
+        run: ./packaging/smoke_windows_setup.ps1 dist/RemoteControl-Setup-Windows-x64.exe 0.5.21
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
@@ -111,7 +111,7 @@ jobs:
           python packaging/smoke_windows.py dist/RemoteControl.app/Contents/MacOS/RemoteControl
           python -c "import ctypes; lib=ctypes.CDLL('dist/RemoteControl.app/Contents/Frameworks/libRemoteControlDisplay.dylib'); assert lib.rc_capture_jpeg_for_profile and lib.rc_capture_jpeg and lib.rc_free_image and lib.rc_focused_editable"
           codesign --verify --deep --strict dist/RemoteControl.app
-          pkgbuild --component dist/RemoteControl.app --install-location /Applications --identifier org.remotecontrol.desktop --version 0.5.20 "RemoteControl-macOS-$(uname -m).pkg"
+          pkgbuild --component dist/RemoteControl.app --install-location /Applications --identifier org.remotecontrol.desktop --version 0.5.21 "RemoteControl-macOS-$(uname -m).pkg"
           ditto -c -k --keepParent dist/RemoteControl.app "RemoteControl-macOS-$(uname -m).zip"
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
@@ -137,11 +137,12 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Android-screen-host
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+      - name: Confirm the release gate rejects the test APK
+        run: |
+          if python3 ../packaging/verify_android.py app/build/outputs/apk/debug/app-debug.apk --tag v0.5.21 > gate.log 2>&1; then
+            exit 1
+          fi
+          grep 'APK signer does not match the pinned release certificate' gate.log
 
       - name: Enable Android emulator acceleration
         run: |
@@ -163,6 +164,7 @@ jobs:
             adb shell wm size 800x1280
             bash android/tests/run-projection-test.sh
             adb exec-out run-as org.remotecontrol.share cat cache/verified-phone-screen.jpg > "$GITHUB_WORKSPACE/verified-phone-screen.jpg"
+            bash android/tests/test-update.sh
       - uses: actions/upload-artifact@v4
         with:
           name: android-projected-test-screen

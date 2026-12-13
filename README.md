@@ -17,11 +17,13 @@ Windows、Mac、Linux 和 Android 可以互相連線。手機可用觸控、滑�
 
 若手機已配對卻無法操控 Mac，請喚醒 Mac，開啟「應用程式」裡的 RemoteControl。在「進階設定」按「重新讀取權限」，可核對正在執行的 App 路徑和 macOS 回報的螢幕錄製、輔助使用、鍵鼠事件權限。如果系統設定已開啟兩個開關，但目前程序仍未取得權限，可按「重新開啟 RemoteControl」，再從手機點原配對重連。
 
-自 0.4.0 起，桌面控制頁與 Android 首頁會在開啟時檢查 GitHub 正式版，也可按「檢查更新」。有新版時按「立即更新」，程式會下載此裝置的安裝檔，比對 SHA-256 並開啟系統安裝程式。Android 也會比對 App 簽章。首次從 0.3.0 升級需使用下載頁。
+Android 正式版從 0.5.21 起會在開啟時自動檢查、下載並驗證新版，可能使用行動數據。到「進階設定 → 軟體更新」按「立即更新」，在 Android 系統視窗確認即可保留配對和設定。第一次可能需要允許此 App 安裝更新。若系統清除快取，App 會重新下載。桌面版按「立即更新」會下載並驗證對應平台的安裝檔。
+
+**曾安裝 0.5.19 的 Android 使用者**　該次 GitHub APK 誤用了測試簽章，Android 無法直接覆蓋。解除安裝會清除平板的配對與設定，請先確認可以在各台電腦重新配對，再移除舊版並安裝[正式版 APK](https://github.com/blizzard-new/remote_control/releases/latest/download/RemoteControl-Android.apk)。已安裝 0.5.20 正式版的裝置可以直接更新，不需解除安裝。詳見[發行檢查](android/README.md#正式版發行)。
 
 預設服務網址為 `https://remote.uniway-tw.com`。自架使用其他服務時，請在兩端的進階設定填相同 HTTPS 網址。[服務部署說明](deploy/README.md)
 
-若出現作業系統或瀏覽器的安裝提示，可先核對 Releases 裡的 SHA-256。Mac App 採 ad hoc 簽署，首次開啟可能需要在「系統設定 → 隱私權與安全性」允許；Windows 尚未採用商業程式碼簽章。從舊的 debug APK 改裝發行版，如 Android 回報簽章不同，先解除安裝舊的測試版。
+若出現作業系統或瀏覽器的安裝提示，可先核對 Releases 裡的 SHA-256。Mac App 採 ad hoc 簽署，首次開啟可能需要在「系統設定 → 隱私權與安全性」允許；Windows 尚未採用商業程式碼簽章。
 
 ## 實驗室雙主機
 
@@ -115,7 +117,7 @@ Linux 使用與 Mac 相同的 Python 指令，省略 `--request-control`。啟�
 
 ## 區網專用觀看模式
 
-Android 8.0 以上可安裝此專案的 `Android-screen-host` 測試版 APK，或用 Android Studio 開啟 `android/` 建置。啟動 App、選擇分享品質並同意 Android 的系統提示，再在電腦瀏覽器輸入手機顯示的網址及配對碼。手機可從通知列隨時停止分享。連線支援同一 Wi-Fi 或已有路由的私人 VPN。詳見[配對、影像格式與安裝步驟](android/README.md)。
+Android 8.0 以上可安裝[正式版 APK](https://github.com/blizzard-new/remote_control/releases/latest/download/RemoteControl-Android.apk)，或用 Android Studio 開啟 `android/` 建置。啟動 App、選擇分享品質並同意 Android 的系統提示，再在電腦瀏覽器輸入手機顯示的網址及配對碼。手機可從通知列隨時停止分享。連線支援同一 Wi-Fi 或已有路由的私人 VPN。詳見[配對、影像格式與安裝步驟](android/README.md)。
 
 ## 開發與驗證
 
