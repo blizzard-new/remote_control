@@ -176,7 +176,7 @@ final class PhoneShare implements AutoCloseable {
   }
 
   synchronized void appendConnected(org.json.JSONArray out) throws org.json.JSONException {
-    for (Channel c : channels.values()) c.host.appendConnected(out);
+    for (Channel c : channels.values()) c.host.appendConnected(out, c.pair.getString("listen"));
   }
 
   synchronized void syncForegroundText(android.content.ClipboardManager clipboard) {

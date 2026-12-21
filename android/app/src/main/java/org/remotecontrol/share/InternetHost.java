@@ -101,9 +101,9 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
     return count;
   }
 
-  synchronized void appendConnected(org.json.JSONArray out) throws org.json.JSONException {
+  synchronized void appendConnected(org.json.JSONArray out, String listen) throws org.json.JSONException {
     for (Peer p : peers.values())
-      if (p.approved) out.put(new JSONObject().put("name", p.name).put("control", p.control));
+      if (p.approved) out.put(new JSONObject().put("listen", listen).put("name", p.name).put("control", p.control));
   }
 
   synchronized String platform(int id) {
@@ -336,6 +336,13 @@ final class InternetHost extends WebSocketListener implements AutoCloseable {
       }
       if (!t.equals("join") || peers.size() >= 8 || peers.containsKey(id)) return;
       byte[] host = randomBytes(16);
+      // Match PRESENCE_PREFIX in relay.mjs. No approval, capture or input peer.
+      if (m.getString("nonce").startsWith("55525031")) {
+        ws.send(new JSONObject().put("t", "hello").put("id", Integer.toUnsignedLong(id))
+            .put("nonce", hex(host)).toString());
+        drop(id);
+        return;
+      }
       byte[] viewer = unhex(m.getString("nonce"));
       byte[] salt = ByteBuffer.allocate(32).put(host).put(viewer).array();
       byte[] prk = hmac(salt, seed);

@@ -257,7 +257,7 @@ public class DesktopViewerActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
                 if (bundled && DesktopOrigin.matches(origin,request.getUrl().toString())) {
                     String path=request.getUrl().getPath();
-                    if(path!=null && (path.equals("/icons/uniway-remote.png") || path.matches("/icons/[a-z0-9-]+\\.svg") || path.matches("/(online\\.html|dashboard\\.css|style\\.css|online\\.mjs|relay\\.mjs|video\\.mjs|pairing\\.mjs|devices\\.mjs|input\\.mjs|viewer-tools\\.mjs)"))) {
+                    if(path!=null && (path.equals("/icons/uniway-remote.png") || path.matches("/icons/[a-z0-9-]+\\.svg") || path.matches("/(online\\.html|dashboard\\.css|style\\.css|online\\.mjs|relay\\.mjs|video\\.mjs|pairing\\.mjs|devices\\.mjs|presence\\.mjs|input\\.mjs|viewer-tools\\.mjs)"))) {
                         String mime=path.endsWith("png")?"image/png":path.endsWith("html")?"text/html":path.endsWith("css")?"text/css":path.endsWith("svg")?"image/svg+xml":"text/javascript";
                         try { return new WebResourceResponse(mime,"utf-8",200,"OK",java.util.Collections.singletonMap("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src wss:; media-src blob:; img-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'"),
                                 getAssets().open(path.substring(1))); }
@@ -275,6 +275,9 @@ public class DesktopViewerActivity extends Activity {
             @Override public void onPageCommitVisible(WebView web, String url) { view.navigationCommitted(url); }
             @Override public void onReceivedSslError(WebView web, SslErrorHandler handler, SslError problem) {
                 handler.cancel();
+                // The bundled dashboard is local. Failed relay sockets report their
+                // own error (including availability checks for other saved hosts).
+                if (bundled) return;
                 fail("無法驗證主機憑證。請核對主機上的根憑證指紋，在 Android 安裝相符的 CA 憑證後重試。");
             }
             @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) {

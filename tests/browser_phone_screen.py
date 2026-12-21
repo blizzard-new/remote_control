@@ -112,17 +112,25 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
             viewer = await browser.new_page()
             await viewer.add_init_script("""class InstrumentedSocket extends WebSocket {
                 send(data) {
-                    if (typeof data === 'string' && JSON.parse(data).role === 'viewer') window.viewerSocket = this;
+                    if (typeof data === 'string' && JSON.parse(data).role === 'viewer' && !JSON.parse(data).nonce.startsWith('55525031')) window.viewerSocket = this;
                     return super.send(data);
                 }
             }
             window.WebSocket = InstrumentedSocket; window.RTCPeerConnection = undefined;""")
             await viewer.goto(str(local.make_url("/online.html")) + "#host=local")
+            await expect(viewer.locator("#online-count")).to_have_text("2 台在線")
+            await expect(viewer.locator('#remembered [data-state="online"]')).to_have_count(2)
+            await expect(viewer.locator("#connected-count")).to_have_text("0")
+            for host in hosts:
+                await expect(host.locator("#connected-count")).to_have_text("0")
+                await expect(host.locator("#devices .device")).to_have_count(0)
             await viewer.locator("#remembered button").filter(has_text="Lab Windows").click()
+            await expect(viewer.locator("#detail-presence")).to_have_text("在線")
             await viewer.locator("#action-connect").click()
             await viewer.wait_for_function("() => document.querySelector('#picture').width === 320")
             await viewer.locator("#viewer-tools-toggle").click()
-            await viewer.locator("#switch-host").select_option(label="Lab Ubuntu · Linux")
+            await expect(viewer.locator("#switch-host option").last).to_have_text("Lab Ubuntu · Linux · 在線")
+            await viewer.locator("#switch-host").select_option(label="Lab Ubuntu · Linux · 在線")
             await viewer.wait_for_function("() => document.querySelector('#picture').width === 384")
             await expect(hosts[0].locator("#connected-count")).to_have_text("0")
             await expect(hosts[1].locator("#connected-count")).to_have_text("1")

@@ -119,6 +119,11 @@ public class InternetPairTest {
         String[] invitation = host.invitation().split("\\.");
         assertEquals("rc1", invitation[0]);
         byte[] seed = Base64.decode(invitation[2], Base64.URL_SAFE);
+        ws.send("{\"t\":\"join\",\"id\":8,\"nonce\":\"55525031000000000000000000000000\"}");
+        assertEquals("hello", new JSONObject(text.poll(5, TimeUnit.SECONDS)).getString("t"));
+        assertEquals("drop", new JSONObject(text.poll(5, TimeUnit.SECONDS)).getString("t"));
+        assertEquals(0, host.viewers());
+        assertTrue(host.pending().isEmpty());
         ws.send("{\"t\":\"join\",\"id\":7,\"nonce\":\"00000000000000000000000000000000\"}");
         String nonce = new JSONObject(text.poll(5, TimeUnit.SECONDS)).getString("nonce");
         byte[] salt = new byte[32];
