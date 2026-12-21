@@ -739,6 +739,10 @@ def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_stor
             return [p for p in update(device_store, "list", {}) if p.get("grant") == "control"]
 
         def lock_status():
+            # Verify that the optional viewer and its metadata are present
+            # in the Windows bundle before reporting availability.
+            if os.name == "nt":
+                from native.rfb_display import DisplayClient
             return {"localOnly": lock_screen.configured(),
                     "authorized": [p["listen"] for p in controls() if lock_screen.credential(p)]}
 

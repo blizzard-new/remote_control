@@ -90,10 +90,12 @@ def credential(pair, action="read", password=None):
             cred.CredDelete(name, cred.CRED_TYPE_GENERIC, 0)
         elif action == "save":
             cred.CredWrite({"Type": cred.CRED_TYPE_GENERIC, "TargetName": name,
-                            "UserName": "TightVNC (loopback)", "CredentialBlob": password.encode("ascii"),
+                            "UserName": "TightVNC (loopback)", "CredentialBlob": password,
                             "Persist": cred.CRED_PERSIST_LOCAL_MACHINE}, 0)
         else:
-            return cred.CredRead(name, cred.CRED_TYPE_GENERIC, 0)["CredentialBlob"].decode("ascii")
+            # PyWin32 writes Unicode and returns the underlying UTF-16LE blob.
+            blob = cred.CredRead(name, cred.CRED_TYPE_GENERIC, 0)["CredentialBlob"]
+            return blob if isinstance(blob, str) else blob.decode("utf-16-le")
     except pywintypes.error as error:
         if error.winerror != 1168:  # ERROR_NOT_FOUND
             raise OSError("Windows 認證管理員無法使用。") from None
