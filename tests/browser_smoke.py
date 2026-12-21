@@ -652,6 +652,20 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                         while host_clip["text"] != "解鎖後":
                             await asyncio.sleep(0.05)
                     self.assertEqual(host_clip["rev"], rev_after + 2)
+                    # Explicitly opening the OS login provider must suspend this
+                    # paired controller until the user returns, even on unlock.
+                    ColorScreen.locked = True
+                    await expect(ctrl.locator("#first-picture a")).to_be_visible()
+                    await ctrl.evaluate("window.ViewerScreen.openRemoteLogin = () => window.openedLogin = true")
+                    await ctrl.locator("#first-picture a").click()
+                    self.assertTrue(await ctrl.evaluate("window.openedLogin"))
+                    await expect(ctrl.locator("#boot-resume")).to_be_visible()
+                    ColorScreen.locked = False
+                    await expect(host.locator("#connected-count")).to_have_text("0")
+                    await ctrl.locator("#boot-resume").click()
+                    await expect(ctrl.locator("#stage")).to_be_visible(timeout=15000)
+                    await expect(ctrl.locator("#first-picture")).to_be_hidden(timeout=15000)
+                    await expect(host.locator("#connected-count")).to_have_text("1")
                 finally:
                     await browser.close()
 

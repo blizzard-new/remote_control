@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
 from native.desktop import Desktop
+from native.startup import _sign_in
 from native.windows_app import RUN_KEY, follow_webview_fullscreen
 from relay.__main__ import create_app
 from server.app import create_app as desktop_app
@@ -113,6 +114,7 @@ async def smoke(executable):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
                 startup = winreg.QueryValueEx(key, "UniwayRemote")[0]
             assert "--background" in startup
+            assert _sign_in(winreg, str(executable.resolve())) == "registered"
             await stop()
             proc = subprocess.Popen(startup, env=env, stdout=output, stderr=subprocess.STDOUT)
             await window_is(False)

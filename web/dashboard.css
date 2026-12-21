@@ -734,6 +734,7 @@ summary {
 #joining {
   position: fixed;
   inset: 0;
+  overflow: auto;
   z-index: 11;
   display: grid;
   place-items: center;
@@ -748,6 +749,38 @@ summary {
 }
 #joining-note {
   line-height: 1.6;
+}
+#boot-options {
+  line-height: 1.65;
+  font-size: 14px;
+  color: #46617b;
+  margin-bottom: 18px;
+}
+#boot-login a, #windows-startup a {
+  display: inline-block;
+  background: #156cc1;
+  color: white;
+  padding: 10px 14px;
+  border-radius: 9px;
+  text-decoration: none;
+}
+#boot-resume {
+  margin-top: 10px;
+}
+#windows-startup {
+  margin-top: 20px;
+  line-height: 1.6;
+}
+#startup-status {
+  padding: 12px 16px;
+  background: #f0f6fc;
+  border-radius: 10px;
+  margin: 14px 0;
+  white-space: pre-line;
+}
+#setup-login {
+  display: inline-block;
+  margin: 0 6px 6px 0;
 }
 #first-picture,
 #share-request {

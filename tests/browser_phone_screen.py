@@ -92,6 +92,77 @@ async def visible_phone(page):
 
 
 class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
+    async def test_boot_login_wait_cancel_expiry_and_return_to_same_desktop(self):
+        async with AsyncExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            relay = await stack.enter_async_context(TestServer(relay_app()))
+            address = str(relay.make_url("/")).rstrip("/")
+            browser = await launch_browser(stack)
+            a, b = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+            update(root / "host", "save", dict(listen=a, dial=b, name="Tablet", address=address, grant="control"))
+            pair = dict(listen=b, dial=a, name="Lab PC", platform="Windows", address=address, grant="")
+            update(root / "tablet", "save", pair)
+            local = await stack.enter_async_context(TestServer(create_app("tablet", RecordingDesktop(),
+                device_store=root / "tablet", primary_capture=Screen(b""))))
+            viewer = await browser.new_page(viewport={"width": 412, "height": 780})
+            await viewer.add_init_script(f"localStorage.setItem('rc-relay', {json.dumps(address)});")
+            await viewer.add_init_script("""
+                window.RTCPeerConnection = undefined;
+                window.launches = 0;
+                const now = Date.now;
+                window.advance = 0;
+                Date.now = () => now() + window.advance;
+                window.ViewerScreen = {keyboard() {}, setActive() {}, openRemoteLogin() { window.launches++; }};
+            """)
+            await viewer.goto(str(local.make_url("/online.html")) + "#host=tablet")
+            await viewer.locator("#remembered button").first.click()
+            await expect(viewer.locator("#detail-presence")).to_have_text("離線")
+            await viewer.locator("#action-boot").click()
+            await expect(viewer.locator("#boot-login a")).to_have_attribute(
+                "href", "https://remotedesktop.google.com/access/")
+            await viewer.locator("#boot-login a").evaluate("a => a.click()")
+            self.assertEqual(await viewer.evaluate("window.launches"), 0)
+            await viewer.locator("#cancel").click()
+            await expect(viewer.locator("#joining")).to_be_hidden()
+            await viewer.locator("#action-boot").click()
+            await expect(viewer.locator("#joining-note")).to_contain_text("主機尚未上線")
+            await viewer.evaluate("window.advance = 301000; window.dispatchEvent(new Event('focus'))")
+            await expect(viewer.locator("#joining")).to_be_hidden()
+            await expect(viewer.locator("#message")).to_contain_text("已等候 5 分鐘")
+            await viewer.evaluate("window.advance = 0")
+            await viewer.locator("#action-connect").click()
+            await expect(viewer.locator("#joining-note")).to_contain_text("主機尚未上線")
+            await viewer.locator("#boot-login a").click()
+            self.assertEqual(await viewer.evaluate("window.launches"), 1)
+            await expect(viewer.locator("#boot-resume")).to_be_visible()
+
+            screen = Screen(jpeg(Image.new("RGB", (320, 160), "green")))
+            server = await stack.enter_async_context(TestServer(create_app("host", RecordingDesktop(),
+                device_store=root / "host", primary_capture=screen)))
+            host = await open_device(browser, server, address, "Lab PC", "Windows", "host")
+            await expect(host.locator("#connected-count")).to_have_text("0")
+            # A pairing removed in a second dashboard must not be used after returning.
+            update(root / "tablet", "forget", pair)
+            await viewer.evaluate("window.dispatchEvent(new Event('focus'))")
+            await expect(viewer.locator("#message")).to_contain_text("配對紀錄已變更")
+            await expect(host.locator("#connected-count")).to_have_text("0")
+            await host.close()
+            update(root / "tablet", "save", pair)
+            await viewer.reload()
+            await viewer.locator("#remembered button").first.click()
+            await viewer.locator("#action-boot").click()
+            await expect(viewer.locator("#joining-note")).to_contain_text("主機尚未上線")
+            await viewer.locator("#boot-login a").click()
+            host = await open_device(browser, server, address, "Lab PC", "Windows", "host")
+            await viewer.evaluate("window.dispatchEvent(new Event('online'))")
+            await expect(viewer.locator("#boot-resume")).to_be_visible()
+            await viewer.evaluate("window.dispatchEvent(new Event('focus'))")
+            await expect(viewer.locator("#stage")).to_be_visible(timeout=15000)
+            await expect(viewer.locator("#first-picture")).to_be_hidden()
+            await expect(host.locator("#connected-count")).to_have_text("1")
+            await expect(host.get_by_role("button", name="中斷連線")).to_be_visible()
+            await expect(host.get_by_role("button", name="允許操作")).to_have_count(0)
+
     async def test_switch_paired_hosts_and_reconnect_only_the_active_one(self):
         async with AsyncExitStack() as stack:
             root = Path(stack.enter_context(TemporaryDirectory()))

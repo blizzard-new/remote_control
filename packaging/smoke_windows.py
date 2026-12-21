@@ -23,6 +23,13 @@ async def verify(base, token, assets, tls=True):
                 response.raise_for_status()
                 if not await response.read():
                     raise RuntimeError(f"Empty packaged asset {asset}")
+        if os.name == "nt" and base.startswith("http://"):
+            headers = {"Origin": base, "X-Host-Token": token}
+            async with client.post(base + "/api/startup/status", headers=headers) as response:
+                response.raise_for_status()
+                status = await response.json()
+                assert status["signIn"] in {"registered", "disabled", "missing", "unknown"}
+                assert status["loginService"] in {"running", "manual", "stopped", "missing", "unknown"}
         async with client.ws_connect(base + "/ws", ssl=tls, origin=base) as ws:
             await ws.send_json({"type": "host", "token": token})
             hosted = await ws.receive_json(timeout=5)

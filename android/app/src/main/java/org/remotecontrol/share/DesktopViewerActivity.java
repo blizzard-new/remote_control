@@ -199,7 +199,8 @@ public class DesktopViewerActivity extends Activity {
                 }
                 @JavascriptInterface public void openRemoteLogin() {
                     runOnUiThread(() -> {
-                        if (viewer != view || !immersive || !view.hasWindowFocus()) return;
+                        // Available from both the saved-PC dashboard and the locked viewer.
+                        if (viewer != view || !view.hasWindowFocus()) return;
                         try {
                             startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
                                     android.net.Uri.parse("https://remotedesktop.google.com/access/")));
