@@ -92,6 +92,96 @@ async def visible_phone(page):
 
 
 class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
+    async def test_locked_pc_direct_with_authorized_tablet(self):
+        from contextlib import asynccontextmanager
+        from native import lock_screen
+
+        class PC(Screen):
+            locked = True
+
+            def session_locked(self, *, refresh=False):
+                return self.locked
+
+        service = Mock(width=800, height=480)
+        image = Image.new("RGB", (800, 480), (27, 86, 177))
+
+        @asynccontextmanager
+        async def display(password):
+            self.assertEqual(password, "test-key")
+            yield service
+
+        async def frames(client):
+            yield lock_screen.jpeg(image)
+            await asyncio.Event().wait()
+
+        async with AsyncExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            relay = await stack.enter_async_context(TestServer(relay_app()))
+            address = str(relay.make_url("/")).rstrip("/")
+            browser = await launch_browser(stack)
+            a, b = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+            update(root / "host", "save", dict(listen=a, dial=b, address=address, name="Tablet",
+                                                  grant="control", platform="Android"))
+            update(root / "tablet", "save", dict(listen=b, dial=a, address=address, name="Lab PC",
+                                                    grant="", platform="Windows"))
+            pc = PC(jpeg(Image.new("RGB", (320, 160), "green")))
+            desktop = RecordingDesktop()
+            stack.enter_context(patch.object(lock_screen, "credential", return_value="test-key"))
+            stack.enter_context(patch.object(lock_screen, "is_locked_console", lambda: pc.locked))
+            stack.enter_context(patch.object(lock_screen, "display", display))
+            stack.enter_context(patch.object(lock_screen, "frames", frames))
+            with patch("server.app.platform.system", return_value="Windows"):
+                app = create_app("owner", desktop, device_store=root / "host", primary_capture=pc)
+            server = await stack.enter_async_context(TestServer(app))
+            tablet_server = await stack.enter_async_context(TestServer(create_app("viewer", RecordingDesktop(),
+                device_store=root / "tablet", primary_capture=Screen(b""))))
+            host = await open_device(browser, server, address, "Lab PC", "Windows", "owner")
+            tablet = await open_device(browser, tablet_server, address, "Tablet", "Android", "viewer")
+            await tablet.set_viewport_size({"width": 1280, "height": 760})
+            await tablet.locator("#remembered button").first.click()
+            await tablet.locator("#action-boot").click()
+            await expect(tablet.locator("#locked-desktop")).to_be_visible(timeout=10000)
+            await expect(tablet.locator("#login-console")).to_be_hidden()
+            await expect(tablet.locator("#locked-desktop input")).to_have_count(0)
+            self.assertGreater(await tablet.locator("#lock-image").evaluate(
+                "c=>c.getContext('2d').getImageData(10,10,1,1).data[2]"), 170)
+            await tablet.locator("#lock-image").click()
+            await asyncio.sleep(.1)
+            await tablet.locator('#lock-pad [data-key="5"]').click()
+            await asyncio.sleep(.1)
+            await tablet.keyboard.press("Backspace")
+            await asyncio.sleep(.1)
+            await tablet.keyboard.press("Enter")
+            async with asyncio.timeout(4):
+                while service.keyEvent.call_count < 6:
+                    await asyncio.sleep(.05)
+            x, y, button = service.pointerEvent.call_args.args
+            self.assertAlmostEqual(x, 400, delta=2)
+            self.assertAlmostEqual(y, 240, delta=2)
+            self.assertEqual(button, 0)
+            self.assertEqual([c.args for c in service.keyEvent.call_args_list],
+                             [(n, d) for n in (53, 0xff08, 0xff0d) for d in (True, False)])
+            self.assertTrue(desktop.events.empty())
+            await tablet.set_viewport_size({"width": 390, "height": 740})
+            await expect(tablet.locator("#lock-exit")).to_be_in_viewport()
+            pc.locked = False
+            await expect(tablet.locator("#locked-desktop")).to_be_hidden()
+            await expect(tablet.locator("#first-picture")).to_be_hidden()
+            await expect(host.locator("#connected-count")).to_have_text("1")
+            pc.locked = True
+            await expect(tablet.locator("#locked-desktop")).to_be_visible()
+            await tablet.evaluate("""() => {
+                Object.defineProperty(document, "hidden", {configurable:true, value:true});
+                document.dispatchEvent(new Event("visibilitychange"));
+                delete document.hidden;
+            }""")
+            await expect(tablet.locator("#locked-desktop")).to_be_hidden()
+            self.assertEqual(await tablet.locator("#lock-image").evaluate("c => c.width"), 1)
+            await expect(host.locator("#connected-count")).to_have_text("0")
+            await tablet.locator("#action-view").click()
+            await expect(tablet.locator("#first-picture")).to_contain_text("Windows 已鎖定")
+            await expect(tablet.locator("#locked-desktop")).to_be_hidden()
+
     async def test_boot_login_wait_cancel_expiry_and_return_to_same_desktop(self):
         async with AsyncExitStack() as stack:
             root = Path(stack.enter_context(TemporaryDirectory()))
@@ -116,7 +206,8 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
             await viewer.goto(str(local.make_url("/online.html")) + "#host=tablet")
             await viewer.locator("#remembered button").first.click()
             await expect(viewer.locator("#detail-presence")).to_have_text("離線")
-            await viewer.locator("#action-boot").click()
+            await viewer.locator("#advanced-login summary").click()
+            await viewer.locator("#private-login").click()
             await expect(viewer.locator("#login-console")).to_be_visible()
             await viewer.locator("#login-url").fill("ws://host.local/untrusted")
             await viewer.locator("#login-config button").first.click()
@@ -131,7 +222,10 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
             await viewer.evaluate("window.advance = 0")
             await viewer.locator("#action-connect").click()
             await expect(viewer.locator("#joining-note")).to_contain_text("主機尚未上線")
-            await viewer.locator("#boot-login").click()
+            await expect(viewer.locator("#boot-login")).to_be_hidden()
+            await expect(viewer.locator("#login-console")).to_be_hidden()
+            await viewer.locator("#cancel").click()
+            await viewer.locator("#private-login").click()
             await expect(viewer.locator("#login-url")).to_be_visible()
             screen = Screen(jpeg(Image.new("RGB", (320, 160), "green")))
             server = await stack.enter_async_context(TestServer(create_app("host", RecordingDesktop(),
@@ -147,7 +241,8 @@ class PhoneScreenSmoke(unittest.IsolatedAsyncioTestCase):
             update(root / "tablet", "save", pair)
             await viewer.reload()
             await viewer.locator("#remembered button").first.click()
-            await viewer.locator("#action-boot").click()
+            await viewer.locator("#advanced-login summary").click()
+            await viewer.locator("#private-login").click()
             await viewer.locator("#login-return").click()
             await expect(viewer.locator("#joining-note")).to_contain_text("主機尚未上線")
             host = await open_device(browser, server, address, "Lab PC", "Windows", "host")

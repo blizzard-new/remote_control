@@ -1,5 +1,8 @@
 aiohttp>=3.12.14,<4
-cryptography>=42,<51
+cryptography>=43,<51
+vncdotool==2.0.0; sys_platform == "win32"
+psutil>=6,<8; sys_platform == "win32"
+pywin32>=308; sys_platform == "win32"
 Pillow>=11.3,<13
 pyperclip>=1.9,<2; sys_platform == "win32"
 certifi>=2024.8.30

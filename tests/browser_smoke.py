@@ -564,7 +564,8 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
             await page.add_init_script(f"localStorage.setItem('rc-relay', {json.dumps(address)});")
             await page.goto(str(local.make_url("/online.html")) + "#host=tablet")
             await page.locator("#remembered button").first.click()
-            await page.locator("#action-boot").click()
+            await page.locator("#advanced-login summary").click()
+            await page.locator("#private-login").click()
             await page.locator("#login-url").fill(endpoint.replace("/websockify", "/noauth"))
             await page.locator("#login-config button").first.click()
             await expect(page.locator("#login-status")).to_contain_text("未要求 VNC 密碼")
@@ -653,6 +654,8 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 a, b = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
                 update(host_db, "save", dict(listen=a, dial=b, name="Controller", platform="Windows", address=address, grant="control"))
                 update(ctrl_db, "save", dict(listen=b, dial=a, name="HostPC", platform="Windows", address=address, grant=""))
+                update(ctrl_db, "console", dict(listen=b, dial=a, address=address,
+                                                 console="wss://127.0.0.1:1/websockify"))
                 browser = await pw.chromium.launch(
                     executable_path=os.environ.get("CHROMIUM_EXECUTABLE") or None,
                     args=["--disable-background-timer-throttling", "--disable-renderer-backgrounding",

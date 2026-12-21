@@ -236,7 +236,8 @@ public class DashboardTest {
                     .then(m => window.loginLoaded = typeof m.default === 'function');
                   Array.from(document.querySelectorAll('#remembered button'))
                     .find(b => b.textContent.includes('Boot test')).click();
-                  document.getElementById('action-boot').click();
+                  document.querySelector('#advanced-login summary').click();
+                  document.getElementById('private-login').click();
                 })()
                 """);
             String visible = "!!window.loginLoaded && document.getElementById('login-console').open";

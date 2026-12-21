@@ -184,3 +184,65 @@ export function loginConsole(pair, signal, save, exit) {
   }, {once: true});
   if (saved) connect();
 }
+
+// A keypad for a live, authenticated Windows display. There is no local
+// Windows password field and no buffer of the user's keystrokes.
+export function lockedDesktop(name, signal, send, exit) {
+  const dialog = $("locked-desktop"), canvas = $("lock-image");
+  const ctx = canvas.getContext("2d");
+  let generation = "", sequence = 0;
+  const on = (node, event, handler) => node.addEventListener(event, handler, {signal});
+  const active = () => !signal.aborted && dialog.open && generation && !document.hidden;
+  const digit = key => /^[0-9]$/.test(key) || ["Space", "Backspace", "Enter"].includes(key);
+  $("lock-device-name").textContent = name;
+  on($("lock-tools"), "click", e => {
+    if (!e.isTrusted || !active()) return;
+    const key = e.target.closest("button")?.dataset.key;
+    if (key && digit(key)) send(generation, {key});
+  });
+  on(dialog, "keydown", e => {
+    if (!active() || !e.isTrusted || e.altKey || e.ctrlKey || e.metaKey) return;
+    const key = e.key === " " ? "Space" : e.key;
+    if (!digit(key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) send(generation, {key});
+  });
+  on(canvas, "click", e => {
+    if (!e.isTrusted || !active()) return;
+    const rect = canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    const x = .5 + (e.clientX - rect.left - rect.width / 2) / (canvas.width * scale);
+    const y = .5 + (e.clientY - rect.top - rect.height / 2) / (canvas.height * scale);
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) send(generation, {tap: true, x, y});
+  });
+  on(dialog, "cancel", e => { e.preventDefault(); exit(); });
+  on($("lock-exit"), "click", exit);
+  on(document, "visibilitychange", () => { if (document.hidden) exit(); });
+  signal.addEventListener("abort", () => {
+    generation = "";
+    dialog.close();
+    canvas.width = canvas.height = 1;
+    $("lock-device-name").textContent = "";
+  }, {once: true});
+  return async payload => {
+    if (document.hidden) return exit();
+    const id = new TextDecoder().decode(payload.subarray(0, 32));
+    if (!/^[a-f0-9]{32}$/.test(id) || (generation && generation !== id)) return;
+    const serial = ++sequence;
+    const bitmap = await createImageBitmap(new Blob([payload.subarray(32)], {type: "image/jpeg"}));
+    try {
+      if (signal.aborted || sequence !== serial || document.hidden) return;
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+      }
+      ctx.drawImage(bitmap, 0, 0);
+      generation = id;
+      if (!dialog.open) {
+        dialog.showModal();
+        canvas.focus({preventScroll: true});
+      }
+    } finally { bitmap.close(); }
+  };
+}

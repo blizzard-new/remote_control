@@ -1033,3 +1033,49 @@ i[data-i="sliders"] {
 }
 
 #ubuntu-display pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#advanced-login, #lock-setup, #lock-permissions, #lock-result { margin-top: 16px; }
+#advanced-login summary { cursor: pointer; font-size: 14px; color: #526984; }
+#lock-device { width: 100%; padding: 10px; }
+#windows-startup p { margin: 8px 0 12px; }
+#locked-desktop {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #070f1c;
+  color: #eef5ff;
+}
+#locked-desktop[open] { display: flex; }
+#lock-view { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+#lock-image { display: block; width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none; }
+#lock-tools {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: 10px;
+  width: clamp(184px, 23vw, 280px);
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) 12px;
+  overflow: auto;
+  background: #14243a;
+}
+#lock-device-name { text-align: center; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; flex-shrink: 0; font-size: 14px; }
+#lock-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#lock-tools button { touch-action: manipulation; user-select: none; padding: 8px; font-size: 14px; min-height: 40px; }
+#lock-tools button:not(.primary) { background: #263d58; color: white; }
+#lock-tools button:active { background: #1678d1; }
+#lock-pad button { min-height: clamp(42px, 9vh, 68px); font-size: 21px; }
+#lock-tools #lock-exit { background: transparent; color: #bad0e8; }
+@media (orientation: portrait) {
+  #locked-desktop[open] { flex-direction: column; }
+  #lock-tools { width: 100%; align-items: center; max-height: 56%; }
+  #lock-tools > * { width: min(100%, 360px); }
+  #lock-pad button { min-height: clamp(40px, 6vh, 62px); }
+}
+@media (orientation: landscape) and (max-height: 410px) {
+  #lock-device-name { display: none; }
+  #lock-tools { gap: 6px; }
+}

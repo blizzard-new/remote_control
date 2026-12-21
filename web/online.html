@@ -33,7 +33,7 @@
         </nav>
         <div class="rail-bottom">
           <i data-i="shield-check"></i
-          ><span>Uniway Remote<small>版本 0.5.23</small></span>
+          ><span>Uniway Remote<small>版本 0.5.24</small></span>
         </div>
       </aside>
       <header class="top">
@@ -134,6 +134,10 @@
               <i class="slate" data-i="link-45deg"></i><span>解除配對</span>
             </button>
           </div>
+          <details id="advanced-login" hidden>
+            <summary>進階連線方式</summary>
+            <button id="private-login">使用自備的登入閘道</button>
+          </details>
         </section>
         <section id="connect-panel" hidden>
           <div class="kicker">跨網路連線</div>
@@ -168,19 +172,31 @@
           </details>
           <a id="lan" hidden>區網 WebRTC、音訊及隱私模式</a>
           <section id="windows-startup" hidden>
-            <h2>開機與鎖定登入</h2>
-            <p>若要在首次登入前就看到 Windows，請先設定開機自動執行的 TightVNC Server 服務與私有 WSS 閘道。平板或另一台電腦即可在 Uniway 內登入。</p>
+            <h2>鎖定畫面</h2>
+            <p>讓指定裝置在這台電腦按下 Win＋L 後，用 Windows 原本的 PIN 解鎖。重新開機後仍需先登入一次。</p>
             <div id="startup-status" role="status"></div>
             <button id="startup-check">重新檢查</button>
-            <details>
-              <summary>主機設定與測試方式</summary>
-              <ol>
-                <li>在 Windows 安裝 TightVNC Server，選擇服務模式。設定獨立的控制密碼，只允許本機連線。</li>
-                <li>使用有有效 TLS 憑證的私有 WebSocket 閘道連到本機 VNC。請勿把 VNC 或閘道直接開放至公網。</li>
-                <li>從已配對的控制端選「開機與解鎖」，首次輸入受信任的 WSS 網址。確認能看到鎖定畫面，再測試重新開機。</li>
-              </ol>
-              <p>服務檢查不會測試閘道。主機須保持喚醒，且登入前就能連上私人網路。</p>
-            </details>
+            <section id="lock-setup" hidden>
+              <h3>安裝本機顯示元件</h3>
+              <p>請先中斷所有遠端連線。Uniway 會下載並開啟 TightVNC 官方安裝精靈。保留服務模式，不要勾選防火牆例外。</p>
+              <p>為元件設定一組隨機的 8 碼控制密碼，另設管理密碼。不要使用 Windows PIN 或帳號密碼。</p>
+              <button id="lock-install" class="primary">開啟安裝精靈（2.5 MB）</button>
+            </section>
+            <section id="lock-permissions" hidden>
+              <h3>允許解鎖的裝置</h3>
+              <p>僅限已配對且可控制本機的裝置。請先結束遠端連線再變更授權。</p>
+              <label for="lock-device">選擇裝置</label>
+              <select id="lock-device"></select>
+              <form id="lock-enable" autocomplete="off" hidden>
+                <label for="lock-service-secret">顯示元件的控制密碼</label>
+                <input type="password" id="lock-service-secret" minlength="8" maxlength="8"
+                  required autocomplete="off" spellcheck="false" placeholder="安裝時設定的 8 碼，請勿輸入 PIN" />
+                <p>驗證成功後，控制密碼只存入這台電腦的 Windows 認證管理員。</p>
+                <button class="primary">驗證並允許此裝置解鎖</button>
+              </form>
+              <button id="lock-disable" hidden>取消此裝置的解鎖權限</button>
+            </section>
+            <p id="lock-result" role="status"></p>
           </section>
           <section id="windows-display" hidden>
             <h2>Windows 虛擬顯示器</h2>
@@ -226,13 +242,28 @@ uniway-remote-headless enable</pre>
         <p id="joining-note" role="status"></p>
         <div id="boot-options" hidden>
           <p id="boot-guide"></p>
-          <button id="boot-login" class="primary" hidden>開啟登入畫面</button>
+          <button id="boot-login" class="primary" hidden>使用已設定的登入閘道</button>
         </div>
-        <button id="boot-recover" hidden>開機與解鎖</button>
+        <button id="boot-recover" hidden>使用已設定的登入閘道</button>
         <button id="join-watch" hidden>先觀看畫面</button>
         <button id="cancel">取消連線</button>
       </div>
     </section>
+    <dialog id="locked-desktop" aria-label="遠端 Windows 鎖定畫面">
+      <div id="lock-view"><canvas id="lock-image" tabindex="0" aria-label="輕觸 Windows 畫面"></canvas></div>
+      <section id="lock-tools">
+        <div id="lock-device-name"></div>
+        <button data-key="Space" id="lock-wake">顯示登入欄</button>
+        <div id="lock-pad" aria-label="數字鍵盤">
+          <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
+          <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button>
+          <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
+          <button data-key="Backspace" aria-label="刪除">⌫</button><button data-key="0">0</button>
+          <button data-key="Enter" aria-label="Enter" class="primary">↵</button>
+        </div>
+        <button id="lock-exit">中斷連線</button>
+      </section>
+    </dialog>
     <dialog id="login-console" aria-labelledby="login-title">
       <div class="login-bar">
         <strong id="login-title">開機與解鎖</strong>

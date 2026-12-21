@@ -66,6 +66,15 @@ class Peer:
     clipboard_task: asyncio.Task | None = None
     clipboard_rev: int | None = None
     ignore_clipboard_rev: int | None = None
+    lock_pair: dict | None = None
+    lock_display: object = None
+    lock_id: str | None = None
+
+    def stop_lock(self):
+        if self.lock_display is not None:
+            self.lock_display.close()
+            self.lock_display = None
+        self.lock_id = None
 
 
 async def send(socket, kind, **fields):
@@ -101,6 +110,8 @@ class Room:
         self.attempts = {}
         self.cleanup_tasks = set()
         self.screenshot_task = None
+        self.lock_store = None
+        self.lock_setup = asyncio.Lock()
 
     @property
     def windows_screenshots(self):
@@ -159,6 +170,7 @@ class Room:
     async def remove_peer(self, peer, *, reason="left"):
         if self.peers.pop(peer.id, None) is None:
             return
+        peer.stop_lock()
         if peer.focus_task: peer.focus_task.cancel()
         if peer.clipboard_task: peer.clipboard_task.cancel()
         self.stop_copy(peer)
@@ -181,6 +193,7 @@ class Room:
         peers = list(self.peers.values())
         self.peers.clear()
         for p in peers:
+            p.stop_lock()
             if p.focus_task: p.focus_task.cancel()
             if p.clipboard_task: p.clipboard_task.cancel()
             self.stop_copy(p)
@@ -241,6 +254,7 @@ class Room:
             if self.paused:
                 # Never forward a clipboard change made during the lock.
                 for peer in self.peers.values():
+                    peer.stop_lock()
                     if peer.control:
                         peer.clipboard_rev = self.clipboard_revision()
                 skip_duplicate = False
@@ -422,6 +436,29 @@ class Room:
         except asyncio.CancelledError:
             return
 
+    async def start_lock(self, peer):
+        from native.lock_screen import LockedDisplay
+        from .pairings import update
+        host = self.host
+        if peer.lock_display or not peer.lock_pair or not self.paused:
+            return
+        pairs = await asyncio.to_thread(update, self.lock_store, "list", {})
+        if not any(pair_matches(p, peer.lock_pair) for p in pairs):
+            return
+        generation = secrets.token_hex(16)
+        peer.lock_id = generation
+
+        def active():
+            return (self.host is host and self.paused and self.peers.get(peer.id) is peer
+                    and peer.control and peer.approved and peer.lock_id == generation)
+
+        async def publish(frame):
+            if active():
+                await send(host, "lock-display", id=peer.id, generation=generation, frame=frame)
+
+        if active():
+            peer.lock_display = LockedDisplay(peer.lock_pair, active, publish)
+
     async def host_message(self, message):
         host = self.host
         kind = message.get("type")
@@ -471,6 +508,10 @@ class Room:
                 return await error(host, "目前無法授予控制權。請確認主機支援遠端輸入，且其他裝置已結束控制。",
                                    id=peer.id, code="control-unavailable", capabilities=self.desktop.capabilities)
             peer.approved, peer.control = True, control
+            # Only the authenticated local dashboard may associate a saved
+            # control grant with a connection. Viewer messages never set it.
+            if control and self.lock_store and isinstance(message.get("lockPair"), dict):
+                peer.lock_pair = message["lockPair"]
             peer.allow_privacy = control and message.get("allowPrivacy") is True
             if control:
                 locked = self.locked()
@@ -480,6 +521,12 @@ class Room:
                     peer.clipboard_task = asyncio.create_task(self.watch_clipboard(peer))
             fields = {"id": peer.id, "control": control, "iceServers": self.ice_servers}
             await asyncio.gather(send(host, "approved", **fields), send(peer.socket, "approved", **fields))
+        elif kind == "lock-start" and peer.approved and peer.control:
+            await self.start_lock(peer)
+        elif kind == "lock-stop":
+            peer.stop_lock()
+        elif kind == "lock-input" and peer.lock_display and matches(message.get("generation"), peer.lock_id):
+            peer.lock_display.gesture(message.get("event"))
         elif kind == "signal" and peer.approved and isinstance(message.get("data"), dict):
             await send(peer.socket, "signal", id=peer.id, data=message["data"])
         elif kind == "screenshot":
@@ -591,8 +638,8 @@ class Room:
                 await send(socket, "hosted", code=self.code, capabilities=self.host_capabilities(),
                            iceServers=self.ice_servers, primaryCapture=self.primary_capture is not None,
                            screens=self.display_state(), captureSequence=True,
-                           windowsScreenshots=self.windows_screenshots)
-            elif (message.get("type") == "join" and self.host is not None and
+                           windowsScreenshots=self.windows_screenshots, lockDisplay=bool(self.lock_store))
+            elif (message.get("type") == "join" and self.host is not None and not self.lock_setup.locked() and
                   matches(message.get("code"), self.code) and len(self.peers) < MAX_PEERS):
                 name = message.get("name")
                 if not isinstance(name, str) or not name.strip() or len(name) > 64:
@@ -666,6 +713,11 @@ async def headers(request, handler):
     return response
 
 
+def pair_matches(pair, item):
+    return pair.get("grant") == "control" and isinstance(item, dict) and all(
+        pair[k] == item.get(k) for k in ("address", "listen", "dial"))
+
+
 def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_store=None, primary_capture=None, updater=None):
     room = Room(token, desktop, ice_servers or [], primary_capture)
     app = web.Application(middlewares=[headers])
@@ -676,15 +728,60 @@ def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_stor
             raise web.HTTPForbidden()
 
     if primary_capture is not None and platform.system() == "Windows":
+        from native import lock_screen
         from native.startup import windows_status
         from native.virtual_display import open_setup
         display_setup = asyncio.Lock()
+        room.lock_store = device_store
+        lock_setup = room.lock_setup
+
+        def controls():
+            return [p for p in update(device_store, "list", {}) if p.get("grant") == "control"]
+
+        def lock_status():
+            return {"localOnly": lock_screen.configured(),
+                    "authorized": [p["listen"] for p in controls() if lock_screen.credential(p)]}
 
         async def startup_status(request):
             require_local_host(request)
-            return web.json_response(await asyncio.to_thread(windows_status))
+            status = await asyncio.to_thread(windows_status)
+            if room.lock_store:
+                status.update(await asyncio.to_thread(lock_status))
+            return web.json_response(status)
 
         app.router.add_post("/api/startup/status", startup_status)
+
+        async def configure_lock(request):
+            require_local_host(request)
+
+            def local_owner():
+                return (not room.peers and not room.paused and not room.locked(refresh=True)
+                        and lock_screen.session._windows_locked() is False)
+
+            if not room.lock_store or lock_setup.locked() or not local_owner():
+                raise web.HTTPConflict(text="請在這台電腦上解鎖並結束所有遠端連線，再進行設定。")
+            async with lock_setup:
+                data = await request.json()
+                action = data.get("action") if isinstance(data, dict) else None
+                try:
+                    if action == "install":
+                        await asyncio.to_thread(lock_screen.open_setup)
+                    elif action in ("enable", "disable"):
+                        pairs = await asyncio.to_thread(controls)
+                        pair = next((p for p in pairs if pair_matches(p, data.get("pair"))), None)
+                        if not pair or not local_owner():
+                            raise web.HTTPConflict(text="請確認裝置仍有控制權，並結束連線。")
+                        if action == "enable":
+                            await lock_screen.authorize(pair, data.pop("secret", None), local_owner)
+                        else:
+                            lock_screen.credential(pair, "delete")
+                    else:
+                        raise web.HTTPBadRequest()
+                except (ValueError, OSError) as error:
+                    raise web.HTTPBadRequest(text=str(error))
+            return web.json_response({"ok": True})
+
+        app.router.add_post("/api/startup/lock", configure_lock)
 
         async def configure_display(request):
             require_local_host(request)
@@ -745,7 +842,20 @@ def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_stor
                 if data.get("action") == "self":
                     return web.json_response({"name": socket.gethostname()[:48], "platform": platform.system(),
                                               "relay": os.environ.get("REMOTE_RELAY_URL", "")})
-                devices = await asyncio.to_thread(update, device_store, data.get("action"), data.get("item", {}))
+                action, item = data.get("action"), data.get("item", {})
+                if room.lock_store and action in ("save", "forget") and isinstance(item, dict):
+                    if lock_setup.locked():
+                        raise web.HTTPConflict(text="請等設定完成後再解除配對。")
+                    for old in await asyncio.to_thread(controls):
+                        if old["listen"] != item.get("listen"):
+                            continue
+                        if action == "forget" or not pair_matches(old, item) or item.get("grant") != "control":
+                            for peer in room.peers.values():
+                                if pair_matches(old, peer.lock_pair):
+                                    peer.stop_lock()
+                                    peer.lock_pair = None
+                            lock_screen.credential(old, "delete")
+                devices = await asyncio.to_thread(update, device_store, action, item)
             except ValueError as error:
                 raise web.HTTPBadRequest(text=str(error))
             return web.json_response(devices)

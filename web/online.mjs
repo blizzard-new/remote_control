@@ -17,7 +17,7 @@ import {
   resumeOffers,
   resumeAnswer,
 } from "./pairing.mjs";
-import { loginConsole } from "./login.mjs";
+import { loginConsole, lockedDesktop } from "./login.mjs";
 import { devices } from "./devices.mjs";
 import { checkPresence, PresenceMonitor } from "./presence.mjs";
 import { attachInput, bindRemoteEditor, paceInput, tapKey } from "./input.mjs";
@@ -164,6 +164,7 @@ new MutationObserver(() => updatePresence()).observe($("viewer-tools"), {
 });
 
 function go(destination, showDetail = true) {
+  $("lock-service-secret").value = "";
   page = destination;
   document.body.dataset.page = destination;
   document.body.classList.toggle("show-detail", showDetail);
@@ -272,9 +273,10 @@ function renderDevices() {
     selected?.platform === "Android" ? "觀看手機畫面"
       : !selected && platform === "Linux" ? "觀看其他裝置" : "觀看模式";
   $("forget").hidden = !selected;
+  $("advanced-login").hidden = selected?.platform !== "Windows";
   $("action-boot").hidden = !["Windows", "Linux", "Darwin"].includes(selected?.platform);
   $("action-boot").querySelector("span").textContent =
-    selected?.platform === "Windows" ? "開機與解鎖" : "等候開機";
+    selected?.platform === "Windows" ? (selected.console ? "登入閘道" : "連線與解鎖") : "等候開機";
   hostChoices();
 }
 function hostChoices() {
@@ -355,41 +357,102 @@ $("action-view").onclick = () =>
 $("action-settings").onclick = () => go("settings");
 $("action-boot").onclick = () => {
   if (!selected || viewerSession) return;
-  if (selected.platform === "Windows") openLogin(selected);
-  else waitForBoot(selected);
+  if (selected.platform !== "Windows") return waitForBoot(selected);
+  if (selected.console) return openLogin(selected);
+  joinDevice(selected);
+};
+$("private-login").onclick = () => {
+  if (selected?.platform === "Windows" && !viewerSession) openLogin(selected);
 };
 
-$("startup-check").onclick = checkStartup;
+let lockAuthorized = new Set();
+let lockReady = false;
+function lockPermission() {
+  const pair = contacts.find(c => c.listen === $("lock-device").value && c.grant === "control");
+  const authorized = pair && lockAuthorized.has(pair.listen);
+  $("lock-service-secret").value = "";
+  $("lock-enable").hidden = !pair || !!authorized || !lockReady;
+  $("lock-disable").hidden = !authorized;
+  return pair;
+}
+$("lock-device").onchange = () => {
+  lockPermission();
+  $("lock-result").textContent = "";
+};
+$("startup-check").onclick = () => checkStartup();
 async function checkStartup() {
   const button = $("startup-check"), status = $("startup-status");
   if (button.disabled || platform !== "Windows" || !token) return;
   button.disabled = true;
   status.textContent = "正在檢查這台電腦…";
+  $("lock-setup").hidden = $("lock-permissions").hidden = true;
+  $("lock-service-secret").value = "";
   try {
     const response = await fetch("/api/startup/status", {
       method: "POST", headers: { "X-Host-Token": token },
     });
     if (!response.ok) throw Error();
-    const { signIn, loginService } = await response.json();
-    const pre = {
-      running: "TightVNC 服務已啟動，並設為開機自動啟動。",
-      manual: "TightVNC 服務未設為自動啟動，請設定為自動啟動。",
-      stopped: "TightVNC 服務未執行，請檢查遠端存取設定。",
-      missing: "尚未偵測到 TightVNC 服務，請先安裝或檢查其他 VNC 服務。",
-    }[loginService] || "無法確認 TightVNC 服務。";
+    const { signIn, loginService, authorized, localOnly } = await response.json();
+    lockAuthorized = new Set(authorized || []);
+    lockReady = localOnly === true;
+    const choices = contacts.filter(c => c.grant === "control");
+    const selector = $("lock-device"), before = selector.value;
+    selector.replaceChildren(new Option(choices.length ? "請選擇已信任的裝置" : "尚無可控制本機的裝置", ""),
+      ...choices.map(c => new Option(displayName(c) + (lockAuthorized.has(c.listen) ? "　已允許解鎖" : ""), c.listen)));
+    if (choices.some(c => c.listen === before)) selector.value = before;
+    $("lock-setup").hidden = loginService !== "missing";
+    $("lock-permissions").hidden = !lockReady && !lockAuthorized.size;
+    lockPermission();
+    const pre = lockReady ? "本機顯示元件已就緒。" : ({
+      running: "請在 TightVNC 服務設定中開啟 Allow loopback connections、Allow only loopback connections，關閉 Web 存取，再重新檢查。",
+      manual: "請將 TightVNC 服務設為自動啟動。",
+      stopped: "請先啟動 TightVNC 服務。",
+      missing: "尚未安裝鎖定畫面元件。",
+    }[loginService] || "無法確認本機顯示元件。");
     const post = {
-      registered: "已登錄 Uniway 背景啟動。",
+      registered: "登入後 Uniway 會自動待命。",
       disabled: "請在 Windows「設定 → 應用程式 → 啟動」開啟 Uniway Remote。",
-      missing: "未登錄這份 Uniway，請從開始功能表重新開啟安裝版。",
+      missing: "請從開始功能表開啟一次安裝版。",
       development: "請使用 Windows 安裝版以自動待命。",
     }[signIn] || "無法確認 Uniway 啟動設定。";
-    status.textContent = "登入前與鎖定時　" + pre + "\n登入後　" + post;
+    status.textContent = pre + "\n" + post;
   } catch {
     status.textContent = "無法檢查這台電腦的啟動設定。";
   } finally {
     button.disabled = false;
   }
 }
+
+async function configureLock(action, event) {
+  event.preventDefault();
+  if (!event.isTrusted || platform !== "Windows" || !token) return;
+  const result = $("lock-result"), field = $("lock-service-secret");
+  const pair = contacts.find(c => c.listen === $("lock-device").value && c.grant === "control");
+  const body = JSON.stringify({action, pair, secret: action === "enable" ? field.value : undefined});
+  field.value = "";
+  const controls = $("windows-startup").querySelectorAll("button, input, select");
+  controls.forEach(c => c.disabled = true);
+  result.textContent = action === "install" ? "正在驗證安裝檔，請在電腦上完成安裝精靈。" : "正在確認設定…";
+  try {
+    const response = await fetch("/api/startup/lock", {
+      method: "POST", headers: {"X-Host-Token": token, "Content-Type": "application/json"}, body,
+    });
+    if (!response.ok) throw Error([400, 409].includes(response.status) ? await response.text() : "無法完成設定。");
+    result.textContent = {
+      install: "安裝完成。請選擇允許解鎖的裝置。",
+      enable: "已允許「" + pair?.name + "」。按 Win＋L，再從該裝置選「遠端控制」測試。",
+      disable: "已取消解鎖權限並移除此裝置的元件密碼。",
+    }[action];
+  } catch (err) {
+    result.textContent = err.message;
+  } finally {
+    controls.forEach(c => c.disabled = false);
+    await checkStartup();
+  }
+}
+$("lock-install").onclick = e => configureLock("install", e);
+$("lock-disable").onclick = e => configureLock("disable", e);
+$("lock-enable").onsubmit = e => configureLock("enable", e);
 
 $("install-display").onclick = async () => {
   if (platform !== "Windows" || !token) return;
@@ -635,6 +698,9 @@ function renderConnections() {
   }
   for (const p of phoneState.peers) rows.push({ ...p, incoming: true });
   const lan = Math.max(0, phoneState.lan);
+  const attended = !!lan || rows.some(p => p.incoming);
+  if (attended) $("lock-service-secret").value = "";
+  $("lock-service-secret").readOnly = attended;
   const count = rows.length + lan;
   const list = rows.map((p) => {
     const row = document.createElement("p");
@@ -720,7 +786,7 @@ function recoverViewer(s) {
   next.address = pair.address;
   next.invite = pair.dial;
   next.networkAttempts = attempts;
-  $("boot-recover").hidden = mode || pair.platform !== "Windows";
+  $("boot-recover").hidden = mode || pair.platform !== "Windows" || !pair.console;
   $("joining-title").textContent = "重新連接「" + displayName(pair) + "」";
   viewerNote(next, "連線已中斷，將在 " + Math.ceil(delay / 1000) + " 秒後重試。可按取消回到裝置列表。");
   next.retryTimer = setTimeout(() => {
@@ -795,6 +861,7 @@ async function connectRelay(s) {
           t: "request",
           viewOnly: !!s.viewOnly,
           monitorControls: true,
+          lockDisplay: !!s.pair?.saved && !s.viewOnly,
           avc: false,
           desktopAvc: typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function",
           frameParts: true,
@@ -872,6 +939,12 @@ async function connectRelay(s) {
       if (!current(s)) return;
       const p = s.peers.get(id);
       if (!p) return;
+      if (type === 8) {
+        if (!s.host && s.desktopLocked && p.approved && p.control && s.resumeNetwork &&
+            s.pair?.saved && p.platform === "Windows" && data.length > 32 && data.length <= 230032)
+          await s.paintLock?.(data);
+        return;
+      }
       if (type === 3 && !s.host && p.approved && !p.noAVC) {
         if (!p.direct && !p.waitingScreen) receiveVideo(s, p, data);
         return;
@@ -991,7 +1064,10 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
         return closeSession(s, "對方已結束這次連線。");
       }
       if (!s.host && !fromDirect && p.approved && m.t === "desktop-lock") {
-        return viewerLock(s, p, m.locked === true);
+        return viewerLock(s, p, m.locked === true, m.lockDisplay === true);
+      }
+      if (!s.host && !fromDirect && s.desktopLocked && p.approved && p.control && m.t === "lock-unavailable") {
+        return lockUnavailable(s, p);
       }
       if (!s.host && m.t === "capture-error") {
         const linuxGuide = linuxCaptureGuide(m.reason);
@@ -1048,6 +1124,7 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
           p.jpegWindow = p.jpegRows && m.jpegWindow === true;
           p.rollingRows = p.jpegWindow && m.rollingRows === true;
           p.supportsScreens = m.monitorControls === true;
+          p.lockDisplay = m.lockDisplay === true;
           p.viewOnly = m.viewOnly === true;
           p.platform = platforms.has(m.platform) ? m.platform : "";
           p.screenRequest =
@@ -1060,6 +1137,13 @@ async function handlePeerJson(s, p, m, { address = s.address, fromDirect = false
           return;
         }
         if (!p.approved) return;
+        if (m.t === "lock-input") {
+          if (!fromDirect && lockGranted(s, p) && p.paused && s.desktopLocked && p.lockId &&
+              p.lockId === m.generation && s.local.readyState === 1)
+            s.local.send(JSON.stringify({type: "lock-input", id: p.localId,
+              generation: p.lockId, event: m.event}));
+          return;
+        }
         if (m.t === "need-full-image" && (p.jpegRows || p.desktopAvc)) {
           p.jpegBase = null;
           p.lastImage = null;
@@ -1502,6 +1586,9 @@ function renderRequest(s, p) {
           type: "approve",
           id: p.localId,
           control: p.trustedControl,
+          ...(p.trustedControl && p.lockDisplay && platform === "Windows" ? {
+            lockPair: {listen: p.pair.listen, dial: p.pair.dial, address: s.address},
+          } : {}),
         }),
       );
       return;
@@ -2099,6 +2186,12 @@ function pauseMedia(p) {
   if (p.decoder && p.decoder.state !== "closed") p.decoder.close();
   p.decoder = null;
 }
+function lockGranted(s, p) {
+  return platform === "Windows" && p.approved && !p.ending && p.lockDisplay &&
+    p.control && p.trustedControl && p.pair?.saved && !p.viewOnly &&
+    contacts.some(c => c.listen === p.pair.listen && c.dial === p.pair.dial &&
+      c.address === s.address && c.grant === "control");
+}
 function hostLock(s, locked) {
   s.desktopLocked = locked;
   if (locked) {
@@ -2108,15 +2201,21 @@ function hostLock(s, locked) {
   for (const p of s.peers.values()) {
     if (!p.approved || p.ending || !!p.paused === locked) continue;
     p.paused = locked;
+    p.lockId = null;
     if (locked) {
       s.relay.cancelImage(p.id);
       pauseMedia(p);
     }
-    s.relay.json(p.id, { t: "desktop-lock", locked });
+    s.relay.json(p.id, { t: "desktop-lock", locked, lockDisplay: s.lockDisplay && lockGranted(s, p) });
+    if (locked && lockGranted(s, p))
+      s.local.send(JSON.stringify({type: "lock-start", id: p.localId}));
     if (!locked) startDirect(s, p);
   }
 }
-function viewerLock(s, p, locked) {
+function viewerLock(s, p, locked, available) {
+  if (s.desktopLocked === locked) return;
+  s.lockAbort?.abort();
+  s.paintLock = null;
   s.desktopLocked = locked;
   const notice = $("first-picture");
   notice.hidden = false;
@@ -2144,6 +2243,37 @@ function viewerLock(s, p, locked) {
   notice.textContent = "Windows 已鎖定。解鎖後會自動恢復，無須重新配對。";
   if (!p.control) return;
   if (!s.resumeNetwork || !s.pair) return;
+  if (!s.pair.saved || p.platform !== "Windows") return;
+  if (!available) return lockUnavailable(s, p);
+  notice.textContent = "Windows 已鎖定，正在連接鎖定畫面…";
+  const controller = s.lockAbort = new AbortController();
+  const timer = setTimeout(() => lockUnavailable(s, p), 22000);
+  const cancel = () => controller.abort();
+  s.abort.signal.addEventListener("abort", cancel, {once: true});
+  controller.signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    s.abort.signal.removeEventListener("abort", cancel);
+  }, {once: true});
+  const paint = lockedDesktop(p.name, controller.signal, (generation, event) => {
+    if (current(s) && s.desktopLocked && !controller.signal.aborted && p.control)
+      s.relay.json(p.id, {t: "lock-input", generation, event});
+  }, () => closeSession(s, "已結束鎖定畫面連線。"));
+  s.paintLock = async frame => {
+    try {
+      await paint(frame);
+      clearTimeout(timer);
+    } catch {
+      if (!controller.signal.aborted) lockUnavailable(s, p);
+    }
+  };
+}
+function lockUnavailable(s, p) {
+  if (!current(s) || !s.desktopLocked || !p.control) return;
+  s.lockAbort?.abort();
+  s.paintLock = null;
+  const notice = $("first-picture");
+  notice.textContent = "Windows 已鎖定，尚未取得登入畫面。請在電腦的 Uniway「進階設定 → 鎖定畫面」允許這台裝置，或確認顯示元件已啟動。解鎖後會自動恢復。";
+  if (!s.pair?.console) return;
   const button = document.createElement("button");
   button.className = "primary";
   button.textContent = "開啟 Windows 登入畫面";
@@ -2475,6 +2605,21 @@ function standby() {
         return;
       }
       const m = JSON.parse(e.data);
+      if (m.type === "lock-display") {
+        const p = [...s.peers.values()].find(peer => peer.localId === m.id);
+        if (!p || !p.paused || !s.desktopLocked || !lockGranted(s, p)) return;
+        if (!m.frame) {
+          p.lockId = null;
+          return s.relay.json(p.id, {t: "lock-unavailable"});
+        }
+        p.lockId = m.generation;
+        const bytes = Uint8Array.from(atob(m.frame), ch => ch.charCodeAt(0));
+        const payload = new Uint8Array(32 + bytes.length);
+        payload.set(new TextEncoder().encode(p.lockId));
+        payload.set(bytes, 32);
+        s.relay.send(p.id, 8, payload);
+        return;
+      }
       if (m.type === "hosted") {
         clearTimeout(s.deadline);
         s.localCode = m.code;
@@ -2484,6 +2629,7 @@ function standby() {
         s.primary = m.primaryCapture;
         s.captureSequence = m.captureSequence === true;
         s.windowsScreenshots = m.windowsScreenshots === true;
+        s.lockDisplay = m.lockDisplay === true;
         s.screens = m.screens || [];
         if (!s.primary) throw Error("請開啟新版桌面程式以連接主螢幕。");
         s.frame = startCapture(s);
@@ -2605,7 +2751,7 @@ async function openLogin(pair) {
     if (!current(s)) return;
     if (saved?.platform !== "Windows")
       return closeSession(s, "配對紀錄已變更，請重新選取 Windows 電腦。");
-    mobileView(true);
+    mobileView(false);
     loginConsole(saved, s.abort.signal, async url => {
       if (!current(s)) throw Error();
       await refreshDevices("console", {listen: saved.listen, dial: saved.dial, address: saved.address, console: url});
@@ -2632,11 +2778,12 @@ function waitForBoot(pair) {
   $("joining-title").textContent = "等候「" + displayName(pair) + "」上線";
   $("boot-options").hidden = false;
   $("boot-guide").textContent = {
-    Windows: "若還停在 Windows 登入或鎖定畫面，可使用事先設定好的私有 VNC 閘道登入。",
+    Windows: pair.console ? "若尚未登入 Windows，可使用已設定的登入閘道。" :
+      "若剛重新開機，請先在這台電腦登入一次。Win＋L 鎖定後仍可透過已授權的裝置解鎖。",
     Linux: "已啟用 Ubuntu 無螢幕桌面時，開機後可直接連到獨立桌面。一般桌面需先登入 X11 並啟動 Uniway。",
     Darwin: "請先在 Mac 解鎖 FileVault，登入桌面並開啟 Uniway。",
   }[pair.platform];
-  $("boot-login").hidden = pair.platform !== "Windows";
+  $("boot-login").hidden = pair.platform !== "Windows" || !pair.console;
   viewerNote(s, "正在確認主機狀態，最多等候 5 分鐘。");
   let checking = false;
   let delay = 2000;
