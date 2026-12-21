@@ -1,2 +1,4 @@
 android/gradlew text eol=lf
 *.bat text eol=crlf
+
+web/vendor/novnc/** linguist-vendored=true -whitespace

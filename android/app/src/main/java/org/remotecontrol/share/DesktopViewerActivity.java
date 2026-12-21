@@ -197,17 +197,6 @@ public class DesktopViewerActivity extends Activity {
                         }
                     });
                 }
-                @JavascriptInterface public void openRemoteLogin() {
-                    runOnUiThread(() -> {
-                        if (viewer != view || !immersive || !view.hasWindowFocus()) return;
-                        try {
-                            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
-                                    android.net.Uri.parse("https://remotedesktop.google.com/access/")));
-                        } catch (android.content.ActivityNotFoundException unavailable) {
-                            Toast.makeText(DesktopViewerActivity.this, "找不到可開啟連結的瀏覽器", Toast.LENGTH_SHORT).show();
-                        }
-                    });
-                }
                 @JavascriptInterface public void setClipboardSync(int token) {
                     runOnUiThread(() -> {
                         if (viewer == view) setClipboardSession(immersive ? token : 0);
@@ -257,7 +246,9 @@ public class DesktopViewerActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
                 if (bundled && DesktopOrigin.matches(origin,request.getUrl().toString())) {
                     String path=request.getUrl().getPath();
-                    if(path!=null && (path.equals("/icons/uniway-remote.png") || path.matches("/icons/[a-z0-9-]+\\.svg") || path.matches("/(online\\.html|dashboard\\.css|style\\.css|online\\.mjs|relay\\.mjs|video\\.mjs|pairing\\.mjs|devices\\.mjs|presence\\.mjs|input\\.mjs|viewer-tools\\.mjs)"))) {
+                    if(path!=null && (path.equals("/icons/uniway-remote.png") || path.matches("/icons/[a-z0-9-]+\\.svg")
+                            || path.matches("/vendor/novnc/(?:[a-z0-9-]+/)+[a-z0-9_-]+\\.js")
+                            || path.matches("/(online\\.html|dashboard\\.css|style\\.css|online\\.mjs|login\\.mjs|relay\\.mjs|video\\.mjs|pairing\\.mjs|devices\\.mjs|presence\\.mjs|input\\.mjs|viewer-tools\\.mjs)"))) {
                         String mime=path.endsWith("png")?"image/png":path.endsWith("html")?"text/html":path.endsWith("css")?"text/css":path.endsWith("svg")?"image/svg+xml":"text/javascript";
                         try { return new WebResourceResponse(mime,"utf-8",200,"OK",java.util.Collections.singletonMap("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src wss:; media-src blob:; img-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'"),
                                 getAssets().open(path.substring(1))); }

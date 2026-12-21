@@ -17,8 +17,9 @@ import {
   resumeOffers,
   resumeAnswer,
 } from "./pairing.mjs";
+import { loginConsole } from "./login.mjs";
 import { devices } from "./devices.mjs";
-import { PresenceMonitor } from "./presence.mjs";
+import { checkPresence, PresenceMonitor } from "./presence.mjs";
 import { attachInput, bindRemoteEditor, paceInput, tapKey } from "./input.mjs";
 import { DEFAULT_RELAY, Relay, parseInvite } from "./relay.mjs";
 import { floatingTools } from "./viewer-tools.mjs";
@@ -77,6 +78,8 @@ const identityReady = (async () => {
       $("name").value = info.name;
     defaultName = info.name;
     platform = info.platform;
+    $("windows-startup").hidden = platform !== "Windows";
+    if (platform === "Windows" && page === "settings") checkStartup();
     $("windows-display").hidden = platform !== "Windows";
     $("ubuntu-display").hidden = platform !== "Linux";
     renderDevices();
@@ -172,6 +175,7 @@ function go(destination, showDetail = true) {
   $("settings-panel").hidden = page !== "settings";
   if (page === "settings" && token && platform === "Darwin")
     macPermissions("check");
+  if (page === "settings" && token && platform === "Windows") checkStartup();
   if (page === "connect" && matchMedia("(pointer:fine)").matches)
     $("code").focus();
 }
@@ -268,6 +272,9 @@ function renderDevices() {
     selected?.platform === "Android" ? "觀看手機畫面"
       : !selected && platform === "Linux" ? "觀看其他裝置" : "觀看模式";
   $("forget").hidden = !selected;
+  $("action-boot").hidden = !["Windows", "Linux", "Darwin"].includes(selected?.platform);
+  $("action-boot").querySelector("span").textContent =
+    selected?.platform === "Windows" ? "開機與解鎖" : "等候開機";
   hostChoices();
 }
 function hostChoices() {
@@ -346,6 +353,43 @@ $("action-view").onclick = () =>
     ? joinDevice(selected, true)
     : ((requestViewOnly = true), go("connect"));
 $("action-settings").onclick = () => go("settings");
+$("action-boot").onclick = () => {
+  if (!selected || viewerSession) return;
+  if (selected.platform === "Windows") openLogin(selected);
+  else waitForBoot(selected);
+};
+
+$("startup-check").onclick = checkStartup;
+async function checkStartup() {
+  const button = $("startup-check"), status = $("startup-status");
+  if (button.disabled || platform !== "Windows" || !token) return;
+  button.disabled = true;
+  status.textContent = "正在檢查這台電腦…";
+  try {
+    const response = await fetch("/api/startup/status", {
+      method: "POST", headers: { "X-Host-Token": token },
+    });
+    if (!response.ok) throw Error();
+    const { signIn, loginService } = await response.json();
+    const pre = {
+      running: "TightVNC 服務已啟動，並設為開機自動啟動。",
+      manual: "TightVNC 服務未設為自動啟動，請設定為自動啟動。",
+      stopped: "TightVNC 服務未執行，請檢查遠端存取設定。",
+      missing: "尚未偵測到 TightVNC 服務，請先安裝或檢查其他 VNC 服務。",
+    }[loginService] || "無法確認 TightVNC 服務。";
+    const post = {
+      registered: "已登錄 Uniway 背景啟動。",
+      disabled: "請在 Windows「設定 → 應用程式 → 啟動」開啟 Uniway Remote。",
+      missing: "未登錄這份 Uniway，請從開始功能表重新開啟安裝版。",
+      development: "請使用 Windows 安裝版以自動待命。",
+    }[signIn] || "無法確認 Uniway 啟動設定。";
+    status.textContent = "登入前與鎖定時　" + pre + "\n登入後　" + post;
+  } catch {
+    status.textContent = "無法檢查這台電腦的啟動設定。";
+  } finally {
+    button.disabled = false;
+  }
+}
 
 $("install-display").onclick = async () => {
   if (platform !== "Windows" || !token) return;
@@ -479,6 +523,9 @@ function closeSession(s, message) {
     }
   } else {
     closeTools();
+    $("boot-options").hidden = true;
+    $("boot-recover").hidden = true;
+    $("boot-login").hidden = true;
     restoreViewerWindow();
     keyboard(false);
     $("paste-dialog").close();
@@ -673,6 +720,7 @@ function recoverViewer(s) {
   next.address = pair.address;
   next.invite = pair.dial;
   next.networkAttempts = attempts;
+  $("boot-recover").hidden = mode || pair.platform !== "Windows";
   $("joining-title").textContent = "重新連接「" + displayName(pair) + "」";
   viewerNote(next, "連線已中斷，將在 " + Math.ceil(delay / 1000) + " 秒後重試。可按取消回到裝置列表。");
   next.retryTimer = setTimeout(() => {
@@ -775,6 +823,11 @@ async function connectRelay(s) {
       if (!current(s) || s.relay !== transport) return;
       if (recoverViewer(s)) return;
       if (s.pair?.saved) {
+        if (!s.viewOnly && !s.askedPhone && !s.bootRetry &&
+            ["Windows", "Linux", "Darwin"].includes(s.pair.platform)) {
+          closeSession(s, "");
+          return waitForBoot(s.pair);
+        }
         const delays = [1500, 3000, 6000, 10000];
         const attempt = s.attempt || 0;
         if (
@@ -2090,19 +2143,16 @@ function viewerLock(s, p, locked) {
   $("stats").textContent = "已鎖定";
   notice.textContent = "Windows 已鎖定。解鎖後會自動恢復，無須重新配對。";
   if (!p.control) return;
-  const link = document.createElement("a");
-  link.href = "https://remotedesktop.google.com/access/";
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.textContent = "開啟 Chrome 遠端桌面（須事先設定）";
-  link.onclick = e => {
-    if (!e.isTrusted || !s.desktopLocked || !current(s)) return e.preventDefault();
-    if (window.ViewerScreen?.openRemoteLogin) {
-      e.preventDefault();
-      window.ViewerScreen.openRemoteLogin();
-    }
+  if (!s.resumeNetwork || !s.pair) return;
+  const button = document.createElement("button");
+  button.className = "primary";
+  button.textContent = "開啟 Windows 登入畫面";
+  button.onclick = e => {
+    if (!e.isTrusted || !current(s) || !s.desktopLocked || !p.control) return;
+    closeSession(s, "");
+    openLogin(s.pair);
   };
-  notice.append(link);
+  notice.append(button);
 }
 function nextFrame(s) {
   if (!current(s) || s.reading || s.local.readyState !== 1) return;
@@ -2531,12 +2581,106 @@ $("relay").onchange = () => {
     standby();
   }
 };
-async function joinDevice(saved, viewOnly = false) {
+$("boot-recover").onclick = () => {
+  const s = viewerSession;
+  if (!s?.resumeNetwork || s.wasApproved || s.viewOnly || s.pair?.platform !== "Windows") return;
+  closeSession(s, "");
+  openLogin(s.pair);
+};
+$("boot-login").onclick = () => {
+  const s = viewerSession;
+  if (!s?.bootPair || s.bootPair.platform !== "Windows") return;
+  closeSession(s, "");
+  openLogin(s.bootPair);
+};
+async function matchingPair(pair) {
+  return (await devices(token)).find(entry => entry.listen === pair.listen &&
+    entry.dial === pair.dial && entry.address === pair.address);
+}
+async function openLogin(pair) {
+  const s = begin(false);
+  clearTimeout(s.deadline);
+  try {
+    const saved = await matchingPair(pair);
+    if (!current(s)) return;
+    if (saved?.platform !== "Windows")
+      return closeSession(s, "配對紀錄已變更，請重新選取 Windows 電腦。");
+    mobileView(true);
+    loginConsole(saved, s.abort.signal, async url => {
+      if (!current(s)) throw Error();
+      await refreshDevices("console", {listen: saved.listen, dial: saved.dial, address: saved.address, console: url});
+    }, reconnect => {
+      if (!current(s)) return;
+      closeSession(s, "登入連線已結束。");
+      if (reconnect) waitForBoot(saved);
+    });
+  } catch {
+    closeSession(s, "無法開啟登入畫面，請確認配對。");
+  }
+}
+
+// A probe establishes availability only. Always re-read the local pairing
+// before starting the normal authenticated viewer, even after an app switch.
+function waitForBoot(pair) {
+  const s = begin(false);
+  s.bootPair = pair;
+  const { signal } = s.abort;
+  const until = Date.now() + 300000;
+  const expired = () => closeSession(s, "已等候 5 分鐘。請確認電腦已開機、連上網路且完成登入，再試一次。");
+  clearTimeout(s.deadline);
+  s.deadline = setTimeout(expired, 300000);
+  $("joining-title").textContent = "等候「" + displayName(pair) + "」上線";
+  $("boot-options").hidden = false;
+  $("boot-guide").textContent = {
+    Windows: "若還停在 Windows 登入或鎖定畫面，可使用事先設定好的私有 VNC 閘道登入。",
+    Linux: "已啟用 Ubuntu 無螢幕桌面時，開機後可直接連到獨立桌面。一般桌面需先登入 X11 並啟動 Uniway。",
+    Darwin: "請先在 Mac 解鎖 FileVault，登入桌面並開啟 Uniway。",
+  }[pair.platform];
+  $("boot-login").hidden = pair.platform !== "Windows";
+  viewerNote(s, "正在確認主機狀態，最多等候 5 分鐘。");
+  let checking = false;
+  let delay = 2000;
+  async function poll() {
+    if (!current(s) || checking) return;
+    if (Date.now() >= until) return expired();
+    clearTimeout(s.retryTimer);
+    if (document.hidden) return;
+    checking = true;
+    try {
+      const result = navigator.onLine === false ? "unknown" : await checkPresence(pair, signal);
+      if (!current(s) || document.hidden) return;
+      if (result === "online") {
+        const saved = await matchingPair(pair);
+        if (!current(s) || document.hidden) return;
+        if (Date.now() >= until) return expired();
+        if (!saved) return closeSession(s, "配對紀錄已變更，請重新選取裝置。");
+        closeSession(s, "");
+        return joinDevice(saved, false, true);
+      }
+      viewerNote(s, result === "offline"
+        ? "主機尚未上線，5 分鐘內會自動重試。"
+        : "無法確認主機狀態，正在等候網路或配對服務恢復。");
+      s.retryTimer = setTimeout(poll, delay);
+      delay = Math.min(delay * 2, 10000);
+    } catch {
+      closeSession(s, "無法確認配對紀錄，請重新選取裝置。");
+    } finally {
+      checking = false;
+    }
+  }
+  document.addEventListener("visibilitychange", poll, { signal });
+  window.addEventListener("focus", poll, { signal });
+  window.addEventListener("online", poll, { signal });
+  poll();
+}
+
+async function joinDevice(saved, viewOnly = false, bootRetry = false) {
   if (viewerSession) {
     say("請先結束目前的連線。");
     return;
   }
   const s = begin(false);
+  s.bootRetry = bootRetry;
   s.viewOnly = viewOnly;
   s.waitUntil = Date.now() + 90000;
   if (saved)

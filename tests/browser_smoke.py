@@ -490,6 +490,108 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
             finally:
                 await browser.close()
 
+    async def test_embedded_login_renders_private_wss_console_and_does_not_save_secrets(self):
+        from browser_phone_screen import Screen
+        from base64 import b64encode
+        from hashlib import sha256
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+        from server.pairings import update
+        from relay.__main__ import create_app as relay_app
+        import ipaddress
+        import ssl
+        import struct
+        from aiohttp import web
+        from scripts.start_lan import certificate_for
+
+        # Single-colour RFB test fixture. No OS service or real credentials.
+        key_seen = asyncio.Event()
+        disconnected = asyncio.Event()
+
+        async def console(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.send_bytes(b"RFB 003.008\n")
+            self.assertEqual(await ws.receive_bytes(), b"RFB 003.008\n")
+            challenge = request.path == "/websockify"
+            await ws.send_bytes(b"\x01\x02" if challenge else b"\x01\x01")
+            self.assertEqual(await ws.receive_bytes(), b"\x02" if challenge else b"\x01")
+            if challenge:
+                await ws.send_bytes(secrets.token_bytes(16))
+                self.assertEqual(len(await ws.receive_bytes()), 16)
+            await ws.send_bytes(bytes(4))
+            await ws.receive_bytes()  # ClientInit
+            pix = struct.pack(">BBBBHHHBBBxxx", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+            await ws.send_bytes(struct.pack(">HH", 80, 60) + pix + b"\0\0\0\x02PC")
+            if challenge:
+                await ws.send_bytes(struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 80, 60, 0) + bytes([12, 192, 24, 0])*4800)
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY and b"\x04\x01\0\0\0\0\0z" in msg.data:
+                    key_seen.set()
+            disconnected.set()
+            return ws
+
+        async with AsyncExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            relay = await stack.enter_async_context(TestServer(relay_app()))
+            address = str(relay.make_url("/")).rstrip("/")
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            cert = certificate_for(ipaddress.ip_address("127.0.0.1"), root / "test-ca")
+            tls.load_cert_chain(cert / "server.crt", cert / "server.key")
+            app = web.Application()
+            app.router.add_get("/websockify", console)
+            app.router.add_get("/noauth", console)
+            gateway = TestServer(app)
+            await gateway.start_server(ssl=tls)
+            stack.push_async_callback(gateway.close)
+            endpoint = f"wss://127.0.0.1:{gateway.port}/websockify"
+            # Trust only this test server's temporary key, in this Chromium instance.
+            pub = x509.load_pem_x509_certificate((cert / "server.crt").read_bytes()).public_key()
+            spki = pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            pin = b64encode(sha256(spki).digest()).decode()
+            pw = await stack.enter_async_context(async_playwright())
+            browser = await pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_EXECUTABLE") or None,
+                                               args=["--ignore-certificate-errors-spki-list=" + pin])
+            stack.push_async_callback(browser.close)
+            pair = dict(listen=secrets.token_urlsafe(24), dial=secrets.token_urlsafe(24),
+                        name="Lab PC", platform="Windows", address=address, grant="")
+            update(root / "tablet", "save", pair)
+            local = await stack.enter_async_context(TestServer(create_app("tablet", RecordingDesktop(),
+                device_store=root / "tablet", primary_capture=Screen(b""))))
+            page = await browser.new_page(viewport={"width": 390, "height": 760})
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            await page.add_init_script(f"localStorage.setItem('rc-relay', {json.dumps(address)});")
+            await page.goto(str(local.make_url("/online.html")) + "#host=tablet")
+            await page.locator("#remembered button").first.click()
+            await page.locator("#action-boot").click()
+            await page.locator("#login-url").fill(endpoint.replace("/websockify", "/noauth"))
+            await page.locator("#login-config button").first.click()
+            await expect(page.locator("#login-status")).to_contain_text("未要求 VNC 密碼")
+            await expect(page.locator("#login-screen")).to_be_hidden()
+            await asyncio.wait_for(disconnected.wait(), 3)
+            disconnected.clear()
+            await page.locator("#login-url").fill(endpoint)
+            await page.locator("#login-config button").first.click()
+            await expect(page.locator("#login-secret")).to_be_visible()
+            await page.locator("#login-secret").fill("fixture")
+            await page.locator("#login-auth button[type=submit]").click()
+            await expect(page.locator("#login-screen canvas")).to_be_visible()
+            await page.wait_for_function("""() => document.querySelector('#login-screen canvas')
+                .getContext('2d').getImageData(1,1,1,1).data[1] === 192""", timeout=5000)
+            self.assertEqual(await page.locator("#login-secret").input_value(), "")
+            await page.locator("#login-keys").click()
+            await page.keyboard.type("z")
+            await asyncio.wait_for(key_seen.wait(), 3)
+            self.assertEqual(await page.locator("#login-ime").input_value(), "")
+            self.assertEqual(update(root / "tablet", "list", {}), [{**pair, "console": endpoint}])
+            await page.locator("#login-exit").click()
+            await asyncio.wait_for(disconnected.wait(), 3)
+            await expect(page.locator("#login-console")).to_be_hidden()
+            await expect(page.locator("#login-screen canvas")).to_have_count(0)
+            self.assertEqual(len(page.context.pages), 1)
+            self.assertEqual(errors, [])
+
     async def test_bidirectional_clipboard_p2p_control_and_scroll_speed(self):
         from relay.__main__ import create_app as relay_app
         from server.pairings import update
@@ -561,6 +663,12 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     ctrl = await browser.new_page(viewport={"width": 640, "height": 480})
                     for p in (host, ctrl):
                         await p.add_init_script(f"localStorage.setItem('rc-relay', {json.dumps(address)});")
+                    async def windows_identity(route):
+                        if route.request.post_data_json.get("action") == "self":
+                            await route.fulfill(json={"name": "HostPC", "platform": "Windows"})
+                        else:
+                            await route.continue_()
+                    await host.route("**/api/paired", windows_identity)
                     await host.goto(str(host_srv.make_url("/online.html")) + "#host=host-sec")
                     await expect(host.locator("#invitation")).to_be_visible()
                     await ctrl.goto(str(ctrl_srv.make_url("/online.html")) + "#host=ctrl-sec")
@@ -569,8 +677,7 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                     await expect(ctrl.locator("#stage")).to_be_visible(timeout=15000)
                     # A previously approved controller may arrive while the host is already locked.
                     await expect(ctrl.locator("#first-picture")).to_contain_text("Windows 已鎖定")
-                    await expect(ctrl.locator("#first-picture a")).to_have_attribute(
-                        "href", "https://remotedesktop.google.com/access/")
+                    await expect(ctrl.locator("#first-picture button")).to_be_visible()
                     await expect(ctrl.locator("#direct-video")).to_be_hidden()
                     ColorScreen.locked = False
                     await expect(ctrl.locator("#first-picture")).to_be_hidden(timeout=15000)
@@ -652,6 +759,17 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                         while host_clip["text"] != "解鎖後":
                             await asyncio.sleep(0.05)
                     self.assertEqual(host_clip["rev"], rev_after + 2)
+                    # Explicitly opening the OS login provider must suspend this
+                    # paired controller until the user returns, even on unlock.
+                    ColorScreen.locked = True
+                    await ctrl.locator("#first-picture button").click()
+                    await expect(ctrl.locator("#login-console")).to_be_visible()
+                    ColorScreen.locked = False
+                    await expect(host.locator("#connected-count")).to_have_text("0")
+                    await ctrl.locator("#login-return").click()
+                    await expect(ctrl.locator("#stage")).to_be_visible(timeout=15000)
+                    await expect(ctrl.locator("#first-picture")).to_be_hidden(timeout=15000)
+                    await expect(host.locator("#connected-count")).to_have_text("1")
                 finally:
                     await browser.close()
 

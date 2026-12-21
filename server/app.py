@@ -676,8 +676,15 @@ def create_app(token, desktop, ice_servers=None, web_dir=WEB_DIR, *, device_stor
             raise web.HTTPForbidden()
 
     if primary_capture is not None and platform.system() == "Windows":
+        from native.startup import windows_status
         from native.virtual_display import open_setup
         display_setup = asyncio.Lock()
+
+        async def startup_status(request):
+            require_local_host(request)
+            return web.json_response(await asyncio.to_thread(windows_status))
+
+        app.router.add_post("/api/startup/status", startup_status)
 
         async def configure_display(request):
             require_local_host(request)

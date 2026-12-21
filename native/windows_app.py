@@ -6,13 +6,13 @@ import logging
 import os
 from pathlib import Path
 import queue
-import subprocess
 import sys
 import threading
 import winreg
 
+from .startup import NAME, RUN_KEY, sign_in_command
 
-RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
 INSTANCE = r"Local\UniwayRemote.Desktop"
 
 
@@ -179,8 +179,7 @@ def launch(start_online, port, instance, background):
         if not background and getattr(sys, "frozen", False):
             try:
                 with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-                    winreg.SetValueEx(key, "UniwayRemote", 0, winreg.REG_SZ,
-                                      subprocess.list2cmdline([sys.executable, "--background"]))
+                    winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, sign_in_command(sys.executable))
             except OSError:
                 logging.exception("Could not enable Uniway Remote at sign-in")
                 show_message("無法設定 Windows 登入時啟動。你仍可手動開啟 Uniway Remote。")
