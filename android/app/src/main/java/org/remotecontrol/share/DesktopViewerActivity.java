@@ -275,6 +275,9 @@ public class DesktopViewerActivity extends Activity {
             @Override public void onPageCommitVisible(WebView web, String url) { view.navigationCommitted(url); }
             @Override public void onReceivedSslError(WebView web, SslErrorHandler handler, SslError problem) {
                 handler.cancel();
+                // The bundled dashboard is local. Failed relay sockets report their
+                // own error (including availability checks for other saved hosts).
+                if (bundled) return;
                 fail("無法驗證主機憑證。請核對主機上的根憑證指紋，在 Android 安裝相符的 CA 憑證後重試。");
             }
             @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) {
