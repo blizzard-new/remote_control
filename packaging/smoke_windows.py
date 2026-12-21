@@ -30,6 +30,8 @@ async def verify(base, token, assets, tls=True):
                 status = await response.json()
                 assert status["signIn"] in {"registered", "disabled", "missing", "unknown"}
                 assert status["loginService"] in {"running", "manual", "stopped", "missing", "unknown"}
+                assert isinstance(status["localOnly"], bool)
+                assert isinstance(status["authorized"], list)
         async with client.ws_connect(base + "/ws", ssl=tls, origin=base) as ws:
             await ws.send_json({"type": "host", "token": token})
             hosted = await ws.receive_json(timeout=5)
@@ -75,7 +77,9 @@ def smoke(executable):
         path = Path(tmp) / "launcher.log"
         address = "192.0.2.13"  # TLS identity only. Test traffic uses loopback.
         with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
+            # Match the LAN launcher's wildcard bind. A port that is free on
+            # loopback may already be occupied on another macOS interface.
+            sock.bind(("0.0.0.0", 0))
             port = sock.getsockname()[1]
         args = ["--address", address, "--port", str(port), "--state-dir", str(state)]
         with running_host(executable, args, path) as url:
