@@ -6,6 +6,30 @@ import unittest
 from server.pairings import update
 
 class PairGrantTests(unittest.TestCase):
+    def test_login_gateway_is_local_to_one_paired_windows_device(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "db"
+            pair = dict(listen="A"*32, dial="B"*32, name="Windows", platform="Windows",
+                        grant="", address="https://relay.example")
+            endpoint = "wss://pc.example/websockify"
+            self.assertEqual(update(path, "save", {**pair, "console": endpoint}), [pair])
+            for url in ("ws://desktop/", "wss://user:password@pc/", "wss://pc/?secret", "wss://pc/#token",
+                        "wss://pc:0/", "wss://invalid:66000/"):
+                with self.subTest(url=url), self.assertRaises(ValueError):
+                    update(path, "console", {**pair, "console": url})
+            configured = {**pair, "console": endpoint}
+            self.assertEqual(update(path, "console", configured), [configured])
+            self.assertEqual(update(path, "identify", {**pair, "console": "wss://other/"}), [configured])
+            self.assertEqual(update(path, "save", pair), [configured])
+            with self.assertRaises(ValueError):
+                update(path, "console", {**configured, "dial": "C"*32})
+            self.assertEqual(update(path, "console", {**pair, "console": ""}), [pair])
+            update(path, "console", configured)
+            self.assertNotIn("console", update(path, "save", {**pair, "dial": "C"*32})[0])
+            update(path, "forget", pair)
+            with self.assertRaises(ValueError):
+                update(path, "console", configured)
+
     def test_legacy_pair_and_reverse_direction_require_local_grant(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "db"

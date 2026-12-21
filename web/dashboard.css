@@ -756,17 +756,61 @@ summary {
   color: #46617b;
   margin-bottom: 18px;
 }
-#boot-login a, #windows-startup a {
-  display: inline-block;
-  background: #156cc1;
+#boot-login { margin-top: 14px; }
+#login-console {
+  color: inherit;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  padding: 0;
+  background: #101c2e;
+}
+#login-console[open] {
+  display: flex;
+  flex-direction: column;
+}
+.login-bar, #login-keypad {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  background: #1a2b43;
   color: white;
-  padding: 10px 14px;
-  border-radius: 9px;
-  text-decoration: none;
 }
-#boot-resume {
-  margin-top: 10px;
+.login-bar strong {
+  margin: 0 auto 0 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }
+.login-bar button, #login-keypad button {
+  font-size: 13px;
+  padding: 10px;
+}
+#login-screen {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+#login-card {
+  width: min(92%, 440px);
+  background: white;
+  border-radius: 14px;
+  padding: 22px;
+  overflow-y: auto;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+#login-card p {
+  font-size: 14px;
+  margin: 10px 0 14px;
+  color: #526984;
+}
+#login-card #login-status { color: #185e9f; }
+#login-ime { flex: 1; min-width: 110px; }
 #windows-startup {
   margin-top: 20px;
   line-height: 1.6;
@@ -778,9 +822,9 @@ summary {
   margin: 14px 0;
   white-space: pre-line;
 }
-#setup-login {
-  display: inline-block;
-  margin: 0 6px 6px 0;
+#windows-startup details {
+  font-size: 14px;
+  margin: 14px 0 22px;
 }
 #first-picture,
 #share-request {
@@ -797,11 +841,11 @@ summary {
 #first-picture {
   pointer-events: none;
 }
-#first-picture a {
+#first-picture button {
   display: block;
   margin-top: 12px;
   padding: 8px;
-  color: #b8e1ff;
+  margin-inline: auto;
   pointer-events: auto;
 }
 #connected-list button {

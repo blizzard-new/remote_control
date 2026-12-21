@@ -7,7 +7,7 @@ import sys
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NAME = "UniwayRemote"
-SERVICE = "chromoting"
+SERVICE = "tvnserver"
 
 
 def sign_in_command(executable):

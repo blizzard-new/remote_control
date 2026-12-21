@@ -86,6 +86,21 @@ public final class PhoneDevices {
           String listen = item.getString("listen");
           if (!listen.matches("[A-Za-z0-9_-]{32}")) throw new IllegalArgumentException();
           if (action.equals("forget")) entries.remove(listen);
+          else if (action.equals("console")) {
+            JSONObject old = entries.getJSONObject(listen);
+            String endpoint = item.getString("console");
+            if (!old.getString("dial").equals(item.getString("dial"))
+                || !old.getString("address").equals(item.getString("address"))
+                || !"Windows".equals(old.optString("platform")) || endpoint.length() > 512)
+              throw new IllegalArgumentException();
+            if (endpoint.isEmpty()) old.remove("console");
+            else {
+              if (!endpoint.matches("wss://[a-zA-Z0-9.\\-\\[\\]:]+/[a-zA-Z0-9_./-]*"))
+                throw new IllegalArgumentException();
+              DesktopOrigin.of("https" + endpoint.substring(3));
+              old.put("console", endpoint);
+            }
+          }
           else if (action.equals("identify") || action.equals("save")) {
             String dial = item.getString("dial"),
                 name = item.getString("name"),
@@ -102,6 +117,10 @@ public final class PhoneDevices {
                 throw new IllegalArgumentException();
               item.put("grant", existing.optString("grant"));
             }
+            JSONObject old = entries.optJSONObject(listen);
+            String gateway = old != null && dial.equals(old.optString("dial"))
+                && address.equals(old.optString("address")) && "Windows".equals(item.optString("platform"))
+                ? old.optString("console", null) : null;
             entries.put(
                 listen,
                 new JSONObject()
@@ -109,6 +128,7 @@ public final class PhoneDevices {
                     .put("dial", dial)
                     .put("name", name)
                     .put("platform", item.optString("platform", ""))
+                    .put("console", gateway)
                     .put("address", address)
                     .put("grant", item.optString("grant", "")));
           } else throw new IllegalArgumentException();

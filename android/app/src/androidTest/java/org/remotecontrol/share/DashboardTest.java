@@ -211,6 +211,50 @@ public class DashboardTest {
         }
     }
 
+    @Test public void loginConsoleUsesPackagedAssetsAndLocalPairOnly() throws Exception {
+        Context context = test.getTargetContext();
+        PhoneDevices store = new PhoneDevices(context);
+        org.json.JSONObject pc = new org.json.JSONObject()
+                .put("name", "Boot test").put("platform", "Windows")
+                .put("address", "https://example.invalid")
+                .put("listen", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+                .put("dial", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB");
+        String endpoint = "wss://private.example.invalid/websockify";
+        store.update("save", pc.put("console", endpoint).toString());
+        Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
+        DesktopViewerActivity home = (DesktopViewerActivity) test.startActivitySync(intent);
+        try {
+            WebView web = findWebView(home.findViewById(android.R.id.content));
+            long deadline = SystemClock.elapsedRealtime() + 18000;
+            String ready = "!!window.refreshDashboard && !!document.querySelector('#remembered button')";
+            while (!"true".equals(evaluate(web, ready)) && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(100);
+            evaluate(web, """
+                (() => {
+                  import(location.origin+'/vendor/novnc/core/rfb.js')
+                    .then(m => window.loginLoaded = typeof m.default === 'function');
+                  Array.from(document.querySelectorAll('#remembered button'))
+                    .find(b => b.textContent.includes('Boot test')).click();
+                  document.getElementById('action-boot').click();
+                })()
+                """);
+            String visible = "!!window.loginLoaded && document.getElementById('login-console').open";
+            while (!"true".equals(evaluate(web, visible)) && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(100);
+            assertEquals("true", evaluate(web, visible));
+            assertEquals("\"\"", evaluate(web, "document.getElementById('login-url').value"));
+            evaluate(web, "document.getElementById('login-exit').click()");
+            assertTrue(store.update("console", pc.toString()).contains("private.example.invalid"));
+            assertTrue(store.update("identify", pc.put("console", "wss://other.invalid/").toString())
+                    .contains("private.example.invalid"));
+            assertEquals("null", store.update("console", pc.put("console", "ws://unsafe.invalid/").toString()));
+        } finally {
+            store.update("forget", pc.toString());
+            test.runOnMainSync(home::finish);
+        }
+    }
+
     @Test public void launcherShowsDeviceListInsideSystemBars() throws Exception {
         Context context = test.getTargetContext();
         Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());

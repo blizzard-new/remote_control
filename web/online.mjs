@@ -17,6 +17,7 @@ import {
   resumeOffers,
   resumeAnswer,
 } from "./pairing.mjs";
+import { loginConsole } from "./login.mjs";
 import { devices } from "./devices.mjs";
 import { checkPresence, PresenceMonitor } from "./presence.mjs";
 import { attachInput, bindRemoteEditor, paceInput, tapKey } from "./input.mjs";
@@ -353,11 +354,11 @@ $("action-view").onclick = () =>
     : ((requestViewOnly = true), go("connect"));
 $("action-settings").onclick = () => go("settings");
 $("action-boot").onclick = () => {
-  if (selected && !viewerSession) waitForBoot(selected);
+  if (!selected || viewerSession) return;
+  if (selected.platform === "Windows") openLogin(selected);
+  else waitForBoot(selected);
 };
 
-$("setup-login").append(loginLink("設定 Chrome 遠端桌面",
-  () => platform === "Windows" && page === "settings" && !!token));
 $("startup-check").onclick = checkStartup;
 async function checkStartup() {
   const button = $("startup-check"), status = $("startup-status");
@@ -371,11 +372,11 @@ async function checkStartup() {
     if (!response.ok) throw Error();
     const { signIn, loginService } = await response.json();
     const pre = {
-      running: "Chrome 遠端桌面服務已啟動，並設為開機自動啟動。",
-      manual: "Chrome 遠端桌面服務未設為自動啟動，請重新設定遠端存取。",
-      stopped: "Chrome 遠端桌面服務未執行，請檢查遠端存取設定。",
-      missing: "尚未偵測到 Chrome 遠端桌面主機，請先設定遠端存取。",
-    }[loginService] || "無法確認 Chrome 遠端桌面服務。";
+      running: "TightVNC 服務已啟動，並設為開機自動啟動。",
+      manual: "TightVNC 服務未設為自動啟動，請設定為自動啟動。",
+      stopped: "TightVNC 服務未執行，請檢查遠端存取設定。",
+      missing: "尚未偵測到 TightVNC 服務，請先安裝或檢查其他 VNC 服務。",
+    }[loginService] || "無法確認 TightVNC 服務。";
     const post = {
       registered: "已登錄 Uniway 背景啟動。",
       disabled: "請在 Windows「設定 → 應用程式 → 啟動」開啟 Uniway Remote。",
@@ -524,8 +525,7 @@ function closeSession(s, message) {
     closeTools();
     $("boot-options").hidden = true;
     $("boot-recover").hidden = true;
-    $("boot-resume").hidden = true;
-    $("boot-login").replaceChildren();
+    $("boot-login").hidden = true;
     restoreViewerWindow();
     keyboard(false);
     $("paste-dialog").close();
@@ -2116,24 +2116,6 @@ function hostLock(s, locked) {
     if (!locked) startDirect(s, p);
   }
 }
-// Open only the official access page, never a URL received from a peer.
-function loginLink(label, allowed, onOpen) {
-  const link = document.createElement("a");
-  link.href = "https://remotedesktop.google.com/access/";
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.textContent = label;
-  link.onclick = e => {
-    if (!e.isTrusted || !allowed()) return e.preventDefault();
-    onOpen?.();
-    if (window.ViewerScreen?.openRemoteLogin) {
-      e.preventDefault();
-      window.ViewerScreen.openRemoteLogin();
-    }
-  };
-  return link;
-}
-
 function viewerLock(s, p, locked) {
   s.desktopLocked = locked;
   const notice = $("first-picture");
@@ -2161,13 +2143,16 @@ function viewerLock(s, p, locked) {
   $("stats").textContent = "已鎖定";
   notice.textContent = "Windows 已鎖定。解鎖後會自動恢復，無須重新配對。";
   if (!p.control) return;
-  notice.append(loginLink("使用 Chrome 遠端桌面解鎖（須先設定）",
-    () => current(s) && s.desktopLocked && p.control,
-    () => {
-      if (!s.resumeNetwork || !s.pair) return;
-      closeSession(s, "");
-      waitForBoot({ ...s.pair, platform: "Windows" }, true);
-    }));
+  if (!s.resumeNetwork || !s.pair) return;
+  const button = document.createElement("button");
+  button.className = "primary";
+  button.textContent = "開啟 Windows 登入畫面";
+  button.onclick = e => {
+    if (!e.isTrusted || !current(s) || !s.desktopLocked || !p.control) return;
+    closeSession(s, "");
+    openLogin(s.pair);
+  };
+  notice.append(button);
 }
 function nextFrame(s) {
   if (!current(s) || s.reading || s.local.readyState !== 1) return;
@@ -2600,13 +2585,45 @@ $("boot-recover").onclick = () => {
   const s = viewerSession;
   if (!s?.resumeNetwork || s.wasApproved || s.viewOnly || s.pair?.platform !== "Windows") return;
   closeSession(s, "");
-  waitForBoot(s.pair);
+  openLogin(s.pair);
 };
+$("boot-login").onclick = () => {
+  const s = viewerSession;
+  if (!s?.bootPair || s.bootPair.platform !== "Windows") return;
+  closeSession(s, "");
+  openLogin(s.bootPair);
+};
+async function matchingPair(pair) {
+  return (await devices(token)).find(entry => entry.listen === pair.listen &&
+    entry.dial === pair.dial && entry.address === pair.address);
+}
+async function openLogin(pair) {
+  const s = begin(false);
+  clearTimeout(s.deadline);
+  try {
+    const saved = await matchingPair(pair);
+    if (!current(s)) return;
+    if (saved?.platform !== "Windows")
+      return closeSession(s, "配對紀錄已變更，請重新選取 Windows 電腦。");
+    mobileView(true);
+    loginConsole(saved, s.abort.signal, async url => {
+      if (!current(s)) throw Error();
+      await refreshDevices("console", {listen: saved.listen, dial: saved.dial, address: saved.address, console: url});
+    }, reconnect => {
+      if (!current(s)) return;
+      closeSession(s, "登入連線已結束。");
+      if (reconnect) waitForBoot(saved);
+    });
+  } catch {
+    closeSession(s, "無法開啟登入畫面，請確認配對。");
+  }
+}
 
 // A probe establishes availability only. Always re-read the local pairing
 // before starting the normal authenticated viewer, even after an app switch.
-function waitForBoot(pair, external = false) {
+function waitForBoot(pair) {
   const s = begin(false);
+  s.bootPair = pair;
   const { signal } = s.abort;
   const until = Date.now() + 300000;
   const expired = () => closeSession(s, "已等候 5 分鐘。請確認電腦已開機、連上網路且完成登入，再試一次。");
@@ -2615,40 +2632,26 @@ function waitForBoot(pair, external = false) {
   $("joining-title").textContent = "等候「" + displayName(pair) + "」上線";
   $("boot-options").hidden = false;
   $("boot-guide").textContent = {
-    Windows: "如果還停在登入或鎖定畫面，請用事先設定好的 Chrome 遠端桌面選取同一台電腦，在 Windows 輸入密碼。完成後回到 Uniway 即可接續連線。",
+    Windows: "若還停在 Windows 登入或鎖定畫面，可使用事先設定好的私有 VNC 閘道登入。",
     Linux: "已啟用 Ubuntu 無螢幕桌面時，開機後可直接連到獨立桌面。一般桌面需先登入 X11 並啟動 Uniway。",
     Darwin: "請先在 Mac 解鎖 FileVault，登入桌面並開啟 Uniway。",
   }[pair.platform];
-  if (pair.platform === "Windows")
-    $("boot-login").append(loginLink("開啟 Chrome 遠端桌面", () => current(s), pauseForLogin));
+  $("boot-login").hidden = pair.platform !== "Windows";
   viewerNote(s, "正在確認主機狀態，最多等候 5 分鐘。");
   let checking = false;
   let delay = 2000;
-  function pauseForLogin() {
-    external = true;
-    clearTimeout(s.retryTimer);
-    $("boot-resume").hidden = false;
-    viewerNote(s, "登入後切回 Uniway，5 分鐘內可自動接續連線。");
-  }
-  function resume() {
-    if (document.hidden) return;
-    external = false;
-    $("boot-resume").hidden = true;
-    poll();
-  }
   async function poll() {
     if (!current(s) || checking) return;
     if (Date.now() >= until) return expired();
     clearTimeout(s.retryTimer);
-    if (document.hidden || external) return;
+    if (document.hidden) return;
     checking = true;
     try {
       const result = navigator.onLine === false ? "unknown" : await checkPresence(pair, signal);
-      if (!current(s) || document.hidden || external) return;
+      if (!current(s) || document.hidden) return;
       if (result === "online") {
-        const saved = (await devices(token)).find(entry => entry.listen === pair.listen &&
-          entry.dial === pair.dial && entry.address === pair.address);
-        if (!current(s) || document.hidden || external) return;
+        const saved = await matchingPair(pair);
+        if (!current(s) || document.hidden) return;
         if (Date.now() >= until) return expired();
         if (!saved) return closeSession(s, "配對紀錄已變更，請重新選取裝置。");
         closeSession(s, "");
@@ -2665,12 +2668,10 @@ function waitForBoot(pair, external = false) {
       checking = false;
     }
   }
-  $("boot-resume").addEventListener("click", resume, { signal });
-  document.addEventListener("visibilitychange", resume, { signal });
-  window.addEventListener("focus", resume, { signal });
+  document.addEventListener("visibilitychange", poll, { signal });
+  window.addEventListener("focus", poll, { signal });
   window.addEventListener("online", poll, { signal });
-  if (external) pauseForLogin();
-  else poll();
+  poll();
 }
 
 async function joinDevice(saved, viewOnly = false, bootRetry = false) {

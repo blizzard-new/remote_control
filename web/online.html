@@ -169,11 +169,18 @@
           <a id="lan" hidden>區網 WebRTC、音訊及隱私模式</a>
           <section id="windows-startup" hidden>
             <h2>開機與鎖定登入</h2>
-            <p>第一次使用時，請在這台電腦設定 Chrome 遠端桌面的「遠端存取」。之後可從平板或另一台電腦登入 Windows。</p>
+            <p>若要在首次登入前就看到 Windows，請先設定開機自動執行的 TightVNC Server 服務與私有 WSS 閘道。平板或另一台電腦即可在 Uniway 內登入。</p>
             <div id="startup-status" role="status"></div>
-            <div id="setup-login"></div>
             <button id="startup-check">重新檢查</button>
-            <p class="muted">服務狀態無法確認帳號授權。離開前，請鎖定這台電腦，再用已配對的裝置測試「開機與解鎖」。電腦須保持喚醒並連上網路。</p>
+            <details>
+              <summary>主機設定與測試方式</summary>
+              <ol>
+                <li>在 Windows 安裝 TightVNC Server，選擇服務模式。設定獨立的控制密碼，只允許本機連線。</li>
+                <li>使用有有效 TLS 憑證的私有 WebSocket 閘道連到本機 VNC。請勿把 VNC 或閘道直接開放至公網。</li>
+                <li>從已配對的控制端選「開機與解鎖」，首次輸入受信任的 WSS 網址。確認能看到鎖定畫面，再測試重新開機。</li>
+              </ol>
+              <p>服務檢查不會測試閘道。主機須保持喚醒，且登入前就能連上私人網路。</p>
+            </details>
           </section>
           <section id="windows-display" hidden>
             <h2>Windows 虛擬顯示器</h2>
@@ -219,14 +226,48 @@ uniway-remote-headless enable</pre>
         <p id="joining-note" role="status"></p>
         <div id="boot-options" hidden>
           <p id="boot-guide"></p>
-          <div id="boot-login"></div>
-          <button id="boot-resume" hidden>已登入，接回 Uniway</button>
+          <button id="boot-login" class="primary" hidden>開啟登入畫面</button>
         </div>
         <button id="boot-recover" hidden>開機與解鎖</button>
         <button id="join-watch" hidden>先觀看畫面</button>
         <button id="cancel">取消連線</button>
       </div>
     </section>
+    <dialog id="login-console" aria-labelledby="login-title">
+      <div class="login-bar">
+        <strong id="login-title">開機與解鎖</strong>
+        <button id="login-keys" hidden>鍵盤</button>
+        <button id="login-sas" hidden>Ctrl + Alt + Del</button>
+        <button id="login-return" class="primary">接回 Uniway</button>
+        <button id="login-exit">離開</button>
+      </div>
+      <div id="login-screen" hidden></div>
+      <div id="login-card">
+        <h2 id="login-name"></h2>
+        <p id="login-status" role="status"></p>
+        <form id="login-config" autocomplete="off">
+          <label for="login-url">這台電腦的私有 WSS 閘道</label>
+          <input id="login-url" type="url" required maxlength="512" spellcheck="false"
+            placeholder="wss://pc.example.com/websockify" autocapitalize="off" />
+          <p>僅使用自己設定的閘道。此網址由主機的 VNC 服務與閘道提供，和 Uniway 配對網址不同。連線成功後會記住網址。</p>
+          <button type="submit" class="primary">連接登入畫面</button>
+          <button type="button" id="login-clear" hidden>忘記網址</button>
+        </form>
+        <form id="login-auth" hidden autocomplete="off">
+          <label for="login-secret">VNC 控制密碼</label>
+          <input id="login-secret" required type="password" autocomplete="off" spellcheck="false" />
+          <p>請使用 VNC 專用密碼。等看到 Windows 畫面後，再輸入電腦的登入密碼。</p>
+          <button type="submit" class="primary">驗證</button>
+          <button type="button" id="login-edit">更改閘道</button>
+        </form>
+      </div>
+      <div id="login-keypad" hidden>
+        <input type="password" id="login-ime" inputmode="text" autocomplete="off" spellcheck="false"
+          autocapitalize="off" aria-label="在遠端畫面輸入" placeholder="直接輸入到 Windows" />
+        <button id="login-backspace">刪除</button>
+        <button id="login-enter">Enter</button>
+      </div>
+    </dialog>
     <section id="stage" hidden>
       <div id="screen-viewport">
         <div id="picture-surface"><video id="direct-video" autoplay playsinline muted disableRemotePlayback hidden></video><canvas id="picture" tabindex="0" aria-label="遠端螢幕"></canvas></div>
