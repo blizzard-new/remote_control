@@ -9,6 +9,8 @@ const hex = (bytes) =>
   Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
 const unhex = (s) =>
   Uint8Array.from(s.match(/../g), (pair) => parseInt(pair, 16));
+// Reserved for status-only greetings on the existing v1 relay.
+export const PRESENCE_PREFIX = "55525031";
 export const freshNonce = () => hex(crypto.getRandomValues(new Uint8Array(16)));
 export function newInvite() {
   return btoa(
@@ -125,7 +127,7 @@ export class Relay {
     if (this.closed) return;
     const ws = (this.ws = new WebSocket(relayEndpoint(this.url)));
     ws.binaryType = "arraybuffer";
-    this.viewerNonce = freshNonce();
+    do { this.viewerNonce = freshNonce(); } while (this.viewerNonce.startsWith(PRESENCE_PREFIX));
     let incoming = Promise.resolve();
     ws.onopen = () =>
       ws.send(
@@ -172,6 +174,11 @@ export class Relay {
         (!this.host && m.t === "hello" && m.id === this.viewerId)
       ) {
         if (this.peers.has(m.id)) return;
+        if (this.host && m.nonce?.startsWith(PRESENCE_PREFIX)) {
+          this.ws.send(JSON.stringify({ t: "hello", id: m.id, nonce: freshNonce() }));
+          this.ws.send(JSON.stringify({ t: "drop", id: m.id }));
+          return;
+        }
         const hostNonce = this.host ? freshNonce() : m.nonce;
         const cipher = await sessionCipher(
           this.invite,

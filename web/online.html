@@ -33,7 +33,7 @@
         </nav>
         <div class="rail-bottom">
           <i data-i="shield-check"></i
-          ><span>Uniway Remote<small>版本 0.5.21</small></span>
+          ><span>Uniway Remote<small>版本 0.5.22</small></span>
         </div>
       </aside>
       <header class="top">
@@ -52,7 +52,15 @@
       <section class="directory" aria-label="裝置列表">
         <div class="directory-title">
           <h1>裝置列表</h1>
-          <i data-i="collection"></i>
+          <div id="presence-controls" hidden>
+            <span id="online-count"></span>
+            <button id="refresh-presence" aria-label="重新整理在線狀態" title="重新整理在線狀態">
+              <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 4v6h-6M4 20v-6h6M20 10a8.25 8.25 0 0 0-14.8-3M4 14a8.25 8.25 0 0 0 14.8 3"/>
+              </svg>
+            </button>
+          </div>
         </div>
         <h2>這台裝置</h2>
         <button id="self" class="device-row" aria-pressed="true">
@@ -82,9 +90,13 @@
           <i data-i="chevron-left"></i>裝置列表
         </button>
         <section id="detail-panel">
-          <div class="kicker" id="detail-type">本機裝置</div>
+          <div class="kicker detail-heading">
+            <span id="detail-type">本機裝置</span>
+            <span class="presence" id="detail-presence" role="status" hidden></span>
+          </div>
           <h1 id="device-title"></h1>
           <p class="subtitle" id="device-subtitle"></p>
+          <p id="presence-hint" hidden></p>
           <section id="hostbox" hidden>
             <p id="host-capture-note" class="muted" role="status" hidden></p>
             <button class="primary" id="start">開放連線</button>

@@ -437,6 +437,7 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
                 await expect(host.get_by_role("button",name="中斷連線")).to_be_visible(timeout=20000)
                 await expect(host.get_by_role("button",name="允許操作")).to_have_count(0)
                 await expect(host.locator("#status")).to_contain_text("遠端操作中")
+                await expect(host.locator("#remembered .presence")).to_have_text("已連線")
                 await expect(viewer.locator("#stage")).to_be_visible()
                 # Retyping today's PIN must recover the original grant, even after a
                 # restart. Temporarily unavailable macOS input must not prompt again.
@@ -656,6 +657,62 @@ class InternetRelaySmoke(unittest.IsolatedAsyncioTestCase):
 
 
 class PhoneDirectorySmoke(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_device_presence_updates_without_opening_a_control_session(self):
+        from aiohttp import ClientSession
+        from relay.__main__ import create_app as relay_app
+        from base64 import urlsafe_b64decode
+        from hashlib import sha256
+        async with AsyncExitStack() as stack:
+            relay = await stack.enter_async_context(TestServer(relay_app()))
+            site = await stack.enter_async_context(TestServer(create_app("host", RecordingDesktop())))
+            client = await stack.enter_async_context(ClientSession())
+            address = str(relay.make_url("/")).rstrip("/")
+            pairs = [
+                dict(name=name, platform=platform, address=url, listen=secrets.token_urlsafe(24),
+                     dial=secrets.token_urlsafe(24), grant="")
+                for name, platform, url in (
+                    ("Lab Windows", "Windows", address), ("Lab Ubuntu", "Linux", address),
+                    ("Lab Mac", "Darwin", str(site.make_url("/")).rstrip("/")),
+                )
+            ]
+            # Reply as an older PC would. The viewer must disconnect without requesting control.
+            room = sha256(urlsafe_b64decode(pairs[0]["dial"])).hexdigest()[:32]
+            host = await client.ws_connect(relay.make_url("/v1/session"))
+            await host.send_json({"role": "host", "room": room})
+            self.assertEqual((await host.receive_json())["t"], "ready")
+            pw = await stack.enter_async_context(async_playwright())
+            browser = await pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_EXECUTABLE") or None)
+            stack.push_async_callback(browser.close)
+            page = await browser.new_page(viewport={"width": 360, "height": 810}, is_mobile=True)
+            await page.add_init_script("""window.PhoneDevices = {
+              name: () => 'SM-X930', update: () => JSON.stringify(%s)
+            };""" % json.dumps(pairs))
+            await page.goto(str(site.make_url("/online.html")))
+            request = await host.receive_json(timeout=8)
+            self.assertEqual(request["t"], "join")
+            await host.send_json({"t": "hello", "id": request["id"], "nonce": secrets.token_hex(16)})
+            self.assertEqual((await host.receive_json(timeout=8))["t"], "left")
+            labels = page.locator("#remembered .presence")
+            await expect(labels).to_have_text(["在線", "離線", "無法確認"])
+            await expect(page.locator("#connected-count")).to_have_text("0")
+            await expect(page.locator("#online-count")).to_have_text("1 台在線")
+            await expect(page.locator("#joining")).to_be_hidden()
+            self.assertTrue(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            await page.locator("#remembered button").first.click()
+            await expect(page.locator("#detail-presence")).to_have_text("在線")
+            await page.locator("#back-list").click()
+            await page.locator("#search").fill("Windows")
+            await host.close()
+            await page.locator("#refresh-presence").click()
+            await expect(labels).to_have_text(["離線"])
+            await page.locator("#search").fill("")
+            await expect(labels).to_have_text(["離線", "離線", "無法確認"])
+            await page.context.set_offline(True)
+            await expect(labels).to_have_text(["無法確認", "無法確認", "無法確認"])
+            await page.context.set_offline(False)
+            await expect(labels).to_have_text(["離線", "離線", "無法確認"])
+            await expect(page.locator("#connected-count")).to_have_text("0")
+
     async def test_two_legacy_records_do_not_make_two_connected_computers(self):
         async with TestServer(create_app("host", RecordingDesktop())) as site, async_playwright() as pw:
             browser = await pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_EXECUTABLE") or None)

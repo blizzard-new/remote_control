@@ -238,6 +238,67 @@ h2 {
   font-size: 21px;
   color: #20354d;
 }
+#presence-controls,
+.detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#online-count {
+  font-size: 13px;
+  font-weight: 600;
+  color: #48647d;
+}
+#refresh-presence {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: #eff5fc;
+  color: #2269a4;
+}
+#refresh-presence:hover {
+  background: #e1effb;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #refresh-presence:disabled svg { animation: refresh 1s linear infinite; }
+  @keyframes refresh { to { transform: rotate(360deg); } }
+}
+.presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  flex: none;
+  border-radius: 16px;
+  color: #52647a;
+  background: #edf1f6;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+.presence::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8a9bae;
+}
+.presence[data-state="online"] { color: #08704c; background: #e2f7ee; }
+.presence[data-state="online"]::before { background: #13a06d; }
+.presence[data-state="connected"] { color: #105ca9; background: #deedff; }
+.presence[data-state="connected"]::before { background: #187bdd; }
+.presence[data-state="unknown"] { color: #865307; background: #fff3db; }
+.presence[data-state="unknown"]::before { background: #d79120; }
+.presence[data-state="checking"]::before { background: transparent; border: 1px solid; }
+#presence-hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 8px;
+}
 .directory h2 {
   margin: 16px 10px 10px;
   font-size: 13px;
@@ -257,6 +318,15 @@ h2 {
   text-align: left;
   padding: 13px;
   background: none;
+}
+.device-row > span:first-of-type {
+  min-width: 0;
+  flex: 1;
+}
+.device-row .presence { margin-left: auto; }
+@media (min-width: 761px) and (max-width: 1024px), (max-width: 380px) {
+  .device-row { padding: 12px 8px; gap: 8px; }
+  .device-row .presence { padding: 4px 6px; }
 }
 .device-row i {
   color: #7593ad;

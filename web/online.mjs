@@ -18,6 +18,7 @@ import {
   resumeAnswer,
 } from "./pairing.mjs";
 import { devices } from "./devices.mjs";
+import { PresenceMonitor } from "./presence.mjs";
 import { attachInput, bindRemoteEditor, paceInput, tapKey } from "./input.mjs";
 import { DEFAULT_RELAY, Relay, parseInvite } from "./relay.mjs";
 import { floatingTools } from "./viewer-tools.mjs";
@@ -92,6 +93,73 @@ let contacts = [],
   selected = null,
   page = "devices",
   requestViewOnly = false;
+let phoneState = { peers: [], lan: 0, listening: false };
+const presenceLabels = {
+  online: "在線", offline: "離線", connected: "已連線", checking: "確認中", unknown: "無法確認",
+};
+const rowBadges = new Map();
+const hostOptions = new Map();
+const presence = new PresenceMonitor(renderPresence);
+function updatePresence(refresh = false) {
+  const active = new Set(phoneState.peers.map(p => p.listen));
+  for (const peer of hostSession?.peers.values() || [])
+    if (peer.approved && peer.pair) active.add(peer.pair.listen);
+  if (viewerSession?.wasApproved && viewerSession.pair) active.add(viewerSession.pair.listen);
+  const visible = !document.hidden && (!viewerSession ||
+    (viewerSession.wasApproved && !$("viewer-tools").hidden));
+  presence.sync(contacts, active, visible, navigator.onLine !== false, refresh);
+}
+
+function setBadge(badge, state) {
+  if (badge.dataset.state === state) return;
+  badge.dataset.state = state;
+  badge.textContent = presenceLabels[state];
+}
+
+function renderPresence(busy) {
+  let online = 0, checking = 0, unknown = 0;
+  for (const pair of contacts) {
+    const state = presence.state(pair);
+    if (state === "online" || state === "connected") online++;
+    if (state === "checking") checking++;
+    if (state === "unknown") unknown++;
+    const badge = rowBadges.get(pair.listen);
+    if (badge) setBadge(badge, state);
+    const option = hostOptions.get(pair.listen);
+    if (option) {
+      const label = displayName(pair) + " · " + (platforms.get(pair.platform) || "電腦") +
+        " · " + presenceLabels[state];
+      if (option.text !== label) option.text = label;
+    }
+  }
+  $("presence-controls").hidden = !contacts.length;
+  $("online-count").textContent = online ? online + " 台在線"
+    : checking ? "確認中" : unknown ? "未確認" : "0 台在線";
+  if (busy !== undefined) $("refresh-presence").disabled = busy;
+  $("detail-presence").hidden = !selected;
+  $("presence-hint").hidden = !selected;
+  if (!selected) return;
+  const state = presence.state(selected);
+  setBadge($("detail-presence"), state);
+  $("presence-hint").textContent = {
+    connected: "這台裝置目前與本機連線中。",
+    online: selected.platform === "Android" ? "手機已在線，分享畫面時仍需在手機上確認。" : "對方的 Uniway Remote 已回應。",
+    offline: selected.platform === "Android" ? "手機尚未開放連線，請在對方裝置開啟「我的手機連線碼」。" :
+      "目前找不到這台主機，請確認電腦已喚醒且 Uniway Remote 正在待命。",
+    unknown: "暫時無法確認狀態，請檢查網路或配對服務後再試。",
+    checking: "正在確認對方是否在線…",
+  }[state];
+}
+
+$("refresh-presence").onclick = () => updatePresence(true);
+document.addEventListener("visibilitychange", () => updatePresence());
+window.addEventListener("online", () => updatePresence(true));
+window.addEventListener("offline", () => updatePresence());
+window.addEventListener("pageshow", () => updatePresence());
+new MutationObserver(() => updatePresence()).observe($("viewer-tools"), {
+  attributes: true, attributeFilter: ["hidden"],
+});
+
 function go(destination, showDetail = true) {
   page = destination;
   document.body.dataset.page = destination;
@@ -140,7 +208,10 @@ function deviceRow(pair) {
     go("devices");
   };
   label.append(name, access);
-  row.append(icon, label);
+  const badge = document.createElement("span");
+  badge.className = "presence";
+  rowBadges.set(pair.listen, badge);
+  row.append(icon, label, badge);
   return row;
 }
 function grantName(pair) {
@@ -170,6 +241,7 @@ function renderDevices() {
   $("device-count").textContent = contactsLoaded
     ? String(contacts.length)
     : "…";
+  rowBadges.clear();
   $("remembered").replaceChildren(...found.map(deviceRow));
   $("legacy").hidden = !legacy.length;
   $("legacy-count").textContent = String(legacy.length);
@@ -199,14 +271,19 @@ function renderDevices() {
   hostChoices();
 }
 function hostChoices() {
+  hostOptions.clear();
   const menu = $("switch-host");
   const s = viewerSession;
   const others = contacts.filter((pair) => !legacyPair(pair) &&
     !(s?.pair?.listen === pair.listen && s.address === pair.address));
   menu.hidden = !s?.wasApproved || !others.length;
+  if (!menu.hidden) menu.replaceChildren(new Option("切換主機", ""), ...others.map((pair, i) => {
+    const option = new Option("", String(i));
+    hostOptions.set(pair.listen, option);
+    return option;
+  }));
+  renderPresence();
   if (menu.hidden) return;
-  menu.replaceChildren(new Option("切換主機", ""), ...others.map((pair, i) =>
-    new Option(displayName(pair) + " · " + (platforms.get(pair.platform) || "電腦"), String(i))));
   menu.onchange = () => {
     const next = others[menu.selectedIndex - 1];
     if (!next || !current(s)) return;
@@ -502,7 +579,6 @@ function begin(host) {
 function safeText(value, len = 60) {
   return typeof value === "string" ? value.slice(0, len) : "";
 }
-let phoneState = { peers: [], lan: 0, listening: false };
 function renderConnections() {
   const rows = [];
   for (const session of [hostSession, viewerSession]) {
@@ -557,6 +633,7 @@ function renderConnections() {
         : hostSession
           ? "正在連線"
           : "未連線";
+  updatePresence();
 }
 function syncPhone() {
   if (!window.PhoneDevices?.sessionState) return;
@@ -2560,6 +2637,7 @@ window.addEventListener("pagehide", () => {
     hostSession.stopped = true;
     closeSession(hostSession, "連線已結束。");
   }
+  presence.sync([], new Set(), false, false);
 });
 
 const ime = $("ime");
